@@ -674,6 +674,15 @@ await runTest('10.6 Temas alternados claro/escuro: teacher-theme-scope aplicado 
   }
 });
 
+await runTest('10.7 Corrigir Todas exibe barra de progresso visual (role="progressbar") e aluno atual', () => {
+  const panelSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'),
+    'utf8'
+  );
+  assert.ok(panelSrc.includes('role="progressbar"'));
+  assert.ok(panelSrc.includes('currentStudentName'));
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

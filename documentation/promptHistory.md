@@ -4579,3 +4579,17 @@ agora vamos as mudanças necessárias:
    - Aplicado `teacher-theme-scope` no painel docente e em todos os modais acionados por ele (Monitor Ao Vivo, Correção Individual/Lote, Resultados/Gráficos/PDF, Ocorrências, Entrega Manual e Logs), além da substituição de `#FFE600` pelo token adaptativo `--accent-yellow` e classe `exam-cutoff-line`.
 3. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionado teste `10.6` validando a presença e consistência do escopo de contraste claro/escuro.
+
+---
+
+### Prompt 55
+```text
+/agente-orquestrador /grill-me /goal no corrigir todas exiba uma barra de progresso com o andamento da correção
+```
+
+**Ações Executadas:**
+1. **Barra de Progresso no "Corrigir Todas" (`TeacherPanelView.tsx`):**
+   - Expandido `batchGradeProgress` para rastrear `{ done, total, currentStudentName }`, cedendo um frame de renderização entre cada aluno em `handleBatchGradeConfirm` e bloqueando os campos do modal enquanto o lote executa;
+   - Exibido card com barra horizontal (`role="progressbar"`), spinner, nome do aluno em correção no momento, fração (`done/total`) e percentual (`%`), já integrado ao escopo de contraste `.teacher-theme-scope`.
+2. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionado teste `10.7` validando a barra de progresso e o acompanhamento por aluno no lote.

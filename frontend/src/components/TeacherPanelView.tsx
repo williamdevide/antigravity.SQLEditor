@@ -227,9 +227,11 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   const [batchGradeExamId, setBatchGradeExamId] = useState<string>('');
   const [batchGradeAnswerKeySql, setBatchGradeAnswerKeySql] = useState<string>('');
   const [isBatchGrading, setIsBatchGrading] = useState(false);
-  const [batchGradeProgress, setBatchGradeProgress] = useState<{ done: number; total: number } | null>(
-    null
-  );
+  const [batchGradeProgress, setBatchGradeProgress] = useState<{
+    done: number;
+    total: number;
+    currentStudentName?: string;
+  } | null>(null);
   const [manualSubmissionModal, setManualSubmissionModal] = useState<{
     studentUid: string;
     examSessionId: string;
@@ -1789,12 +1791,24 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
 
     try {
       setIsBatchGrading(true);
-      setBatchGradeProgress({ done: 0, total: pendingGroups.length });
+      setBatchGradeProgress({
+        done: 0,
+        total: pendingGroups.length,
+        currentStudentName: pendingGroups[0]?.studentName,
+      });
       const updatedMap = new Map<string, Partial<SavedScriptItem>>();
 
       for (let i = 0; i < pendingGroups.length; i++) {
         const grp = pendingGroups[i];
         const sub = grp.latest;
+        setBatchGradeProgress({
+          done: i,
+          total: pendingGroups.length,
+          currentStudentName: grp.studentName,
+        });
+        // Cede um frame para o navegador renderizar o avanço da barra entre execuções síncronas
+        await new Promise((resolve) => window.setTimeout(resolve, 16));
+
         const details = autoGradeStudentSubmission({
           studentSql: sub.content,
           answerKeySql: batchGradeAnswerKeySql,
@@ -1813,7 +1827,11 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
           teacherFeedback: 'Correção automática em lote (pendente de revisão/publicação).',
           autoGradeDetails: details,
         });
-        setBatchGradeProgress({ done: i + 1, total: pendingGroups.length });
+        setBatchGradeProgress({
+          done: i + 1,
+          total: pendingGroups.length,
+          currentStudentName: grp.studentName,
+        });
       }
 
       setSubmissions((prev) =>
@@ -5795,6 +5813,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                   </label>
                   <select
                     value={batchGradeExamId}
+                    disabled={isBatchGrading}
                     onChange={(e) => {
                       const nextId = e.target.value;
                       setBatchGradeExamId(nextId);
@@ -5803,7 +5822,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                         setBatchGradeAnswerKeySql(found.answerKeySql || '');
                       }
                     }}
-                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)] disabled:opacity-60"
                   >
                     {classExamMaterials.map((m) => (
                       <option key={m.id} value={m.id}>
@@ -5820,18 +5839,47 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                 </label>
                 <textarea
                   rows={6}
+                  disabled={isBatchGrading}
                   value={batchGradeAnswerKeySql}
                   onChange={(e) => setBatchGradeAnswerKeySql(e.target.value)}
                   placeholder="Cole ou confira os comandos SQL do gabarito oficial..."
-                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-purple-500"
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-purple-500 disabled:opacity-60"
                 />
               </div>
 
-              {batchGradeProgress && (
-                <div className="text-xs font-bold text-purple-300">
-                  Corrigindo entrega {batchGradeProgress.done} de {batchGradeProgress.total}...
-                </div>
-              )}
+              {batchGradeProgress && (() => {
+                const total = Math.max(1, batchGradeProgress.total);
+                const pct = Math.min(100, Math.round((batchGradeProgress.done / total) * 100));
+                return (
+                  <div className="p-3.5 rounded-2xl bg-[var(--bg-primary)] border border-purple-500/35 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-purple-300 flex items-center gap-2 min-w-0">
+                        <span className="w-3.5 h-3.5 border-2 border-purple-400 border-t-transparent rounded-full animate-spin shrink-0" />
+                        <span className="truncate">
+                          {batchGradeProgress.done >= batchGradeProgress.total
+                            ? 'Finalizando gravação e registros...'
+                            : `Corrigindo: ${batchGradeProgress.currentStudentName || 'Aluno'}`}
+                        </span>
+                      </span>
+                      <span className="font-mono font-black text-[var(--text-primary)] shrink-0">
+                        {batchGradeProgress.done}/{batchGradeProgress.total} ({pct}%)
+                      </span>
+                    </div>
+                    <div
+                      role="progressbar"
+                      aria-valuenow={pct}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      className="w-full h-3 rounded-full bg-[var(--bg-surface)] border border-[var(--border-color)] overflow-hidden"
+                    >
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-purple-600 to-emerald-500 transition-all duration-200"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-color)]">
                 <button
