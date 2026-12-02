@@ -4561,3 +4561,21 @@ agora vamos as mudanças necessárias:
    - Removido bloqueio de `visibilityState === 'hidden'` no heartbeat de presença (`120s`, `force` no login e após recarregamento da prova), mantendo usuários logados online mesmo ao alternar guias;
    - Autocura de `"Aluno(a) SQLEditor"` no login/exibição e botão em lote para atualização segura no Firestore a partir do e-mail.
 7. **Validação:** Testes de qualidade ampliados (`10.1` a `10.5` em `frontend/scripts/runQualityTests.mjs`), deploy de `firestore.rules` e build de produção validados com sucesso.
+
+---
+
+### Prompt 54
+```text
+/agente-orquestrador /grill-me /goal em toda a area de minhas turmas e telas chamadas por essa tela temos problemas de botões ou shapes com cores claras que ficam estranhos nos temas claros, use bem alternado: temas claros com objetos com cores escuras e temas escuros com objetos com cores claras
+```
+
+#### Resposta do `/grill-me`:
+- **Padrão escolhido:** Chips/badges com fundo suave bem definido + bordas e textos bem escuros (tons 800/900), e botões de ação em tons escuros sólidos (700/800) com texto branco nos temas claros (`light` e `beige`), invertendo para tons luminosos/claros nos temas escuros (`dark` e `graphite`).
+
+**Ações Executadas:**
+1. **Camada Global de Contraste Invertido (`frontend/src/index.css`):**
+   - Criado escopo `.teacher-theme-scope` com regras específicas para `html.light` e `html.beige` substituindo textos e acentos claros (`text-*-200/300/400`, `#FFE600`, `#29B6F6`), badges translúcidos lavados (`bg-*-500/15`, `bg-*-950/25`), botões sólidos e marca de corte do gráfico (`exam-cutoff-line`) por tons escuros de alto contraste.
+2. **Cobertura Completa de Minhas Turmas e Modais (`TeacherPanelView.tsx`, `StudentMonitorModal.tsx`, `ExamGradingModal.tsx`, `ExamResultsAnalyticsModal.tsx`):**
+   - Aplicado `teacher-theme-scope` no painel docente e em todos os modais acionados por ele (Monitor Ao Vivo, Correção Individual/Lote, Resultados/Gráficos/PDF, Ocorrências, Entrega Manual e Logs), além da substituição de `#FFE600` pelo token adaptativo `--accent-yellow` e classe `exam-cutoff-line`.
+3. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionado teste `10.6` validando a presença e consistência do escopo de contraste claro/escuro.

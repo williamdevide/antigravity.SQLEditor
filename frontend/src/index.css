@@ -485,3 +485,202 @@ html[data-reduced-motion="true"] .animate-pulse-glow {
   color: var(--alert-notice-warning-title) !important;
 }
 
+/* ============================================================================
+   Contraste Adaptativo Claro/Escuro — Área "Minhas Turmas" & Modais de Prova
+   Nos temas escuros (Dark / Grafite), mantém cores luminosas/claras padrão.
+   Nos temas claros (Light / Bege), inverte para cores escuras de alto contraste.
+   ============================================================================ */
+
+.exam-cutoff-line {
+  background-color: rgba(255, 255, 255, 0.55);
+}
+
+html.light .exam-cutoff-line,
+html.beige .exam-cutoff-line {
+  background-color: rgba(15, 23, 42, 0.55);
+}
+
+/* Suaviza backdrop escuro dos modais nos temas claros */
+html.light .teacher-theme-scope .fixed.inset-0[class*="bg-black/"],
+html.beige .teacher-theme-scope .fixed.inset-0[class*="bg-black/"],
+html.light .teacher-theme-scope.fixed.inset-0[class*="bg-black/"],
+html.beige .teacher-theme-scope.fixed.inset-0[class*="bg-black/"] {
+  background-color: rgba(15, 23, 42, 0.52) !important;
+}
+
+/* Textos de acento claros convertidos para tons escuros nítidos nos temas claros */
+html.light .teacher-theme-scope :is(.text-purple-200, .text-purple-300, .text-purple-400),
+html.beige .teacher-theme-scope :is(.text-purple-200, .text-purple-300, .text-purple-400) {
+  color: #6B21A8 !important;
+}
+
+html.light .teacher-theme-scope :is(.text-emerald-200, .text-emerald-300, .text-emerald-400),
+html.beige .teacher-theme-scope :is(.text-emerald-200, .text-emerald-300, .text-emerald-400) {
+  color: #065F46 !important;
+}
+
+html.light .teacher-theme-scope :is(.text-amber-200, .text-amber-300, .text-amber-400),
+html.beige .teacher-theme-scope :is(.text-amber-200, .text-amber-300, .text-amber-400) {
+  color: #92400E !important;
+}
+
+html.light .teacher-theme-scope :is(.text-sky-200, .text-sky-300, .text-sky-400, .text-cyan-300, .text-cyan-400, [class*="text-[#29B6F6]"]),
+html.beige .teacher-theme-scope :is(.text-sky-200, .text-sky-300, .text-sky-400, .text-cyan-300, .text-cyan-400, [class*="text-[#29B6F6]"]) {
+  color: #075985 !important;
+}
+
+html.light .teacher-theme-scope :is(.text-rose-200, .text-rose-300, .text-rose-400, .text-red-400, .text-red-500),
+html.beige .teacher-theme-scope :is(.text-rose-200, .text-rose-300, .text-rose-400, .text-red-400, .text-red-500) {
+  color: #9F1239 !important;
+}
+
+html.light .teacher-theme-scope :is(.text-orange-300, .text-orange-400),
+html.beige .teacher-theme-scope :is(.text-orange-300, .text-orange-400) {
+  color: #9A3412 !important;
+}
+
+html.light .teacher-theme-scope [class*="text-[#FFE600]"],
+html.beige .teacher-theme-scope [class*="text-[#FFE600]"] {
+  color: var(--accent-yellow) !important;
+}
+
+/* Shapes e badges translúcidos recebem fundo nítido + borda contrastada nos temas claros */
+html.light .teacher-theme-scope :is([class*="bg-purple-950"], [class*="bg-purple-500/1"], [class*="bg-purple-500/2"], [class*="bg-purple-600/1"], [class*="bg-purple-600/2"]) {
+  background-color: #F3E8FF !important;
+  border-color: rgba(107, 33, 168, 0.38) !important;
+}
+html.beige .teacher-theme-scope :is([class*="bg-purple-950"], [class*="bg-purple-500/1"], [class*="bg-purple-500/2"], [class*="bg-purple-600/1"], [class*="bg-purple-600/2"]) {
+  background-color: #EFE6FA !important;
+  border-color: rgba(107, 33, 168, 0.42) !important;
+}
+
+html.light .teacher-theme-scope :is([class*="bg-emerald-950"], [class*="bg-emerald-500/1"], [class*="bg-emerald-500/2"], [class*="bg-emerald-600/1"], [class*="bg-emerald-600/2"]) {
+  background-color: #D1FAE5 !important;
+  border-color: rgba(6, 95, 70, 0.38) !important;
+}
+html.beige .teacher-theme-scope :is([class*="bg-emerald-950"], [class*="bg-emerald-500/1"], [class*="bg-emerald-500/2"], [class*="bg-emerald-600/1"], [class*="bg-emerald-600/2"]) {
+  background-color: #D7F0E3 !important;
+  border-color: rgba(6, 95, 70, 0.42) !important;
+}
+
+html.light .teacher-theme-scope :is([class*="bg-amber-950"], [class*="bg-amber-500/1"], [class*="bg-amber-500/2"]) {
+  background-color: #FEF3C7 !important;
+  border-color: rgba(146, 64, 14, 0.42) !important;
+}
+html.beige .teacher-theme-scope :is([class*="bg-amber-950"], [class*="bg-amber-500/1"], [class*="bg-amber-500/2"]) {
+  background-color: #FCE9C5 !important;
+  border-color: rgba(146, 64, 14, 0.45) !important;
+}
+
+html.light .teacher-theme-scope :is([class*="bg-sky-500/1"], [class*="bg-sky-500/2"], [class*="bg-cyan-500/1"], [class*="bg-cyan-500/2"], [class*="bg-[#0288D1]/1"], [class*="bg-[#0288D1]/2"]) {
+  background-color: #E0F2FE !important;
+  border-color: rgba(7, 89, 133, 0.38) !important;
+}
+html.beige .teacher-theme-scope :is([class*="bg-sky-500/1"], [class*="bg-sky-500/2"], [class*="bg-cyan-500/1"], [class*="bg-cyan-500/2"], [class*="bg-[#0288D1]/1"], [class*="bg-[#0288D1]/2"]) {
+  background-color: #DCEEF8 !important;
+  border-color: rgba(7, 89, 133, 0.42) !important;
+}
+
+html.light .teacher-theme-scope :is([class*="bg-rose-950"], [class*="bg-rose-500/1"], [class*="bg-rose-500/2"], [class*="bg-rose-600/1"], [class*="bg-rose-600/2"], [class*="bg-red-500/1"], [class*="bg-red-500/2"]) {
+  background-color: #FFE4E6 !important;
+  border-color: rgba(159, 18, 57, 0.38) !important;
+}
+html.beige .teacher-theme-scope :is([class*="bg-rose-950"], [class*="bg-rose-500/1"], [class*="bg-rose-500/2"], [class*="bg-rose-600/1"], [class*="bg-rose-600/2"], [class*="bg-red-500/1"], [class*="bg-red-500/2"]) {
+  background-color: #FBE0E2 !important;
+  border-color: rgba(159, 18, 57, 0.42) !important;
+}
+
+html.light .teacher-theme-scope :is([class*="bg-zinc-500/1"], [class*="bg-zinc-500/2"]) {
+  background-color: #E2E8F0 !important;
+  color: #334155 !important;
+  border-color: rgba(71, 85, 105, 0.32) !important;
+}
+html.beige .teacher-theme-scope :is([class*="bg-zinc-500/1"], [class*="bg-zinc-500/2"]) {
+  background-color: #E2D7CC !important;
+  color: #3F3733 !important;
+  border-color: rgba(95, 82, 76, 0.35) !important;
+}
+
+/* Botões e pílulas sólidas recebem preenchimento escuro robusto + texto branco nos temas claros */
+html.light .teacher-theme-scope .bg-purple-600:not([class*="bg-purple-600/"]),
+html.beige .teacher-theme-scope .bg-purple-600:not([class*="bg-purple-600/"]) {
+  background-color: #6D28D9 !important;
+  color: #FFFFFF !important;
+  border-color: #5B21B6 !important;
+}
+html.light .teacher-theme-scope .bg-purple-600:not([class*="bg-purple-600/"]):hover,
+html.beige .teacher-theme-scope .bg-purple-600:not([class*="bg-purple-600/"]):hover {
+  background-color: #5B21B6 !important;
+}
+
+html.light .teacher-theme-scope .bg-emerald-600:not([class*="bg-emerald-600/"]),
+html.beige .teacher-theme-scope .bg-emerald-600:not([class*="bg-emerald-600/"]) {
+  background-color: #047857 !important;
+  color: #FFFFFF !important;
+  border-color: #065F46 !important;
+}
+html.light .teacher-theme-scope .bg-emerald-600:not([class*="bg-emerald-600/"]):hover,
+html.beige .teacher-theme-scope .bg-emerald-600:not([class*="bg-emerald-600/"]):hover {
+  background-color: #065F46 !important;
+}
+
+html.light .teacher-theme-scope :is(.bg-sky-600, .bg-cyan-600, .bg-sky-500):not([class*="bg-sky-500/"]):not([class*="bg-sky-600/"]),
+html.beige .teacher-theme-scope :is(.bg-sky-600, .bg-cyan-600, .bg-sky-500):not([class*="bg-sky-500/"]):not([class*="bg-sky-600/"]) {
+  background-color: #0369A1 !important;
+  color: #FFFFFF !important;
+  border-color: #075985 !important;
+}
+
+html.light .teacher-theme-scope :is(.bg-rose-600, .bg-rose-500):not([class*="bg-rose-500/"]):not([class*="bg-rose-600/"]),
+html.beige .teacher-theme-scope :is(.bg-rose-600, .bg-rose-500):not([class*="bg-rose-500/"]):not([class*="bg-rose-600/"]) {
+  background-color: #BE123C !important;
+  color: #FFFFFF !important;
+  border-color: #9F1239 !important;
+}
+
+html.light .teacher-theme-scope .bg-amber-500:not([class*="bg-amber-500/"]),
+html.beige .teacher-theme-scope .bg-amber-500:not([class*="bg-amber-500/"]) {
+  background-color: #B45309 !important;
+  color: #FFFFFF !important;
+  border-color: #92400E !important;
+}
+
+html.light .teacher-theme-scope .bg-emerald-500:not([class*="bg-emerald-500/"]),
+html.beige .teacher-theme-scope .bg-emerald-500:not([class*="bg-emerald-500/"]) {
+  background-color: #047857 !important;
+  color: #FFFFFF !important;
+}
+
+/* Mantém branco nos hovers de botões que viram sólidos ao passar o mouse */
+html.light .teacher-theme-scope [class*="hover:bg-purple-600"]:hover,
+html.beige .teacher-theme-scope [class*="hover:bg-purple-600"]:hover {
+  background-color: #5B21B6 !important;
+  color: #FFFFFF !important;
+}
+html.light .teacher-theme-scope [class*="hover:bg-emerald-600"]:hover,
+html.beige .teacher-theme-scope [class*="hover:bg-emerald-600"]:hover {
+  background-color: #065F46 !important;
+  color: #FFFFFF !important;
+}
+html.light .teacher-theme-scope [class*="hover:bg-rose-600"]:hover,
+html.beige .teacher-theme-scope [class*="hover:bg-rose-600"]:hover {
+  background-color: #9F1239 !important;
+  color: #FFFFFF !important;
+}
+html.light .teacher-theme-scope [class*="hover:bg-[#0288D1]"]:not([class*="hover:bg-[#0288D1]/"]):hover,
+html.beige .teacher-theme-scope [class*="hover:bg-[#0288D1]"]:not([class*="hover:bg-[#0288D1]/"]):hover {
+  background-color: #0369A1 !important;
+  color: #FFFFFF !important;
+}
+html.light .teacher-theme-scope [class*="hover:text-white"]:hover,
+html.beige .teacher-theme-scope [class*="hover:text-white"]:hover {
+  color: #FFFFFF !important;
+}
+
+/* Badges escuros transparentes dentro de botões sólidos claros (ex.: contadores em Alertas) */
+html.light .teacher-theme-scope [class*="bg-black/20"],
+html.beige .teacher-theme-scope [class*="bg-black/20"] {
+  background-color: rgba(15, 23, 42, 0.14) !important;
+  color: inherit !important;
+}
+

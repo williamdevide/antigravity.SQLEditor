@@ -223,7 +223,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
   );
 
   return (
-    <div className="fixed inset-0 z-[99999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
+    <div className="teacher-theme-scope fixed inset-0 z-[99999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
       <div className="bg-[var(--bg-surface)] border border-purple-500/40 rounded-3xl w-full max-w-6xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150">
         {/* Cabeçalho */}
         <div className="px-6 py-4 border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-secondary)]/60">
@@ -238,7 +238,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
               <p className="text-[11px] text-[var(--text-muted)]">
                 Turma: <strong className="text-[var(--text-primary)]">{className}</strong> •{' '}
                 {analytics.classSummary.deliveredCount}/{analytics.classSummary.enrolledCount} entregas •{' '}
-                Média: <strong className="text-[#FFE600]">{analytics.classSummary.averageScore.toFixed(1)} pts</strong>
+                Média: <strong className="text-[var(--accent-yellow)]">{analytics.classSummary.averageScore.toFixed(1)} pts</strong>
               </p>
             </div>
           </div>
@@ -347,7 +347,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
             </div>
             <div className="p-3 rounded-2xl bg-[var(--bg-primary)] border border-[var(--border-color)]">
               <div className="text-[10px] uppercase font-bold text-[var(--text-muted)]">Média Turma</div>
-              <div className="text-lg font-black text-[#FFE600] mt-0.5">
+              <div className="text-lg font-black text-[var(--accent-yellow)] mt-0.5">
                 {analytics.classSummary.averageScore.toFixed(1)}
               </div>
             </div>
@@ -538,7 +538,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                             <span className="font-semibold text-[var(--text-primary)] truncate">
                               {item.label}
                             </span>
-                            <span className="font-mono text-[10.5px] text-[#FFE600] shrink-0">
+                            <span className="font-mono text-[10.5px] text-[var(--accent-yellow)] shrink-0">
                               Média {item.averageScore.toFixed(1)} • Aprov. {item.passRate.toFixed(0)}%
                             </span>
                           </div>
@@ -579,7 +579,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                       >
                         <div className="flex items-center justify-between text-xs">
                           <span className="font-bold text-[var(--text-primary)]">{qs.label}</span>
-                          <span className="font-black text-[#FFE600]">
+                          <span className="font-black text-[var(--accent-yellow)]">
                             {qs.averagePercent.toFixed(1)}%
                           </span>
                         </div>
@@ -639,7 +639,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                         <div className="col-span-6 sm:col-span-7 relative h-4 rounded-full bg-[var(--bg-surface)] border border-[var(--border-color)] overflow-hidden">
                           {/* Linha de corte 60% */}
                           <div
-                            className="absolute top-0 bottom-0 w-px bg-white/40 z-10"
+                            className="exam-cutoff-line absolute top-0 bottom-0 w-px z-10"
                             style={{ left: '60%' }}
                             title="Nota de corte: 60 pts"
                           />

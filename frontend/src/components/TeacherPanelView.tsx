@@ -2473,7 +2473,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col bg-[var(--bg-primary)] overflow-y-auto">
+    <div className="teacher-theme-scope flex-1 flex flex-col bg-[var(--bg-primary)] overflow-y-auto">
       {/* Toast Feedback - z-[999999] para sobrepor modais e backdrops */}
       {feedback && (
         <div

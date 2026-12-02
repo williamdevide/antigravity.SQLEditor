@@ -656,6 +656,24 @@ await runTest('10.5 Regras de exam_logs, presença contínua em background e con
   assert.ok(panelSrc.includes('Reimportar Backup'));
 });
 
+await runTest('10.6 Temas alternados claro/escuro: teacher-theme-scope aplicado em Minhas Turmas e seus modais', () => {
+  const css = fs.readFileSync(path.join(FRONTEND_DIR, 'src/index.css'), 'utf8');
+  assert.ok(css.includes('html.light .teacher-theme-scope'));
+  assert.ok(css.includes('html.beige .teacher-theme-scope'));
+  assert.ok(css.includes('.exam-cutoff-line'));
+
+  const scopedFiles = [
+    'src/components/TeacherPanelView.tsx',
+    'src/components/StudentMonitorModal.tsx',
+    'src/components/ExamGradingModal.tsx',
+    'src/components/ExamResultsAnalyticsModal.tsx',
+  ];
+  for (const relPath of scopedFiles) {
+    const content = fs.readFileSync(path.join(FRONTEND_DIR, relPath), 'utf8');
+    assert.ok(content.includes('teacher-theme-scope'), `${relPath} deve aplicar teacher-theme-scope`);
+  }
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

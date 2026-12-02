@@ -173,7 +173,7 @@ export const StudentMonitorModal: React.FC<StudentMonitorModalProps> = ({
   const unackCount = studentAlerts.filter((a) => !a.acknowledged).length;
 
   return (
-    <div className="fixed inset-0 z-[99999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
+    <div className="teacher-theme-scope fixed inset-0 z-[99999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
       <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-3xl w-full max-w-5xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="px-6 py-4 bg-[var(--bg-primary)] border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-3 shrink-0">
@@ -199,7 +199,7 @@ export const StudentMonitorModal: React.FC<StudentMonitorModalProps> = ({
               </div>
               <p className="text-[11px] text-[var(--text-secondary)] font-mono">
                 {studentEmail} • Banco ativo:{' '}
-                <strong className="text-[#FFE600]">{effectiveLiveState?.activeDatabase || '(nenhum)'}</strong>{' '}
+                <strong className="text-[var(--accent-yellow)]">{effectiveLiveState?.activeDatabase || '(nenhum)'}</strong>{' '}
                 {effectiveLiveState?.updatedAt
                   ? `• Sincronizado às ${new Date(effectiveLiveState.updatedAt).toLocaleTimeString('pt-BR')}`
                   : '• Aguardando atividade no editor'}
@@ -299,7 +299,7 @@ export const StudentMonitorModal: React.FC<StudentMonitorModalProps> = ({
                       onClick={() => setSelectedTabId(t.id)}
                       className={`px-3 py-1 rounded-t-lg text-xs font-mono border-b-2 transition-colors cursor-pointer shrink-0 ${
                         isSelected
-                          ? 'bg-[var(--bg-primary)] text-[#FFE600] border-[#FFE600] font-bold'
+                          ? 'bg-[var(--bg-primary)] text-[var(--accent-yellow)] border-[var(--accent-yellow)] font-bold'
                           : 'text-[var(--text-secondary)] border-transparent hover:bg-[var(--bg-hover)]'
                       }`}
                     >
@@ -390,7 +390,7 @@ export const StudentMonitorModal: React.FC<StudentMonitorModalProps> = ({
                         max="100"
                         value={gradeValue}
                         onChange={(e) => setGradeValue(e.target.value)}
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs font-bold text-[#FFE600]"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs font-bold text-[var(--accent-yellow)]"
                       />
                     </div>
                   </div>
@@ -413,7 +413,7 @@ export const StudentMonitorModal: React.FC<StudentMonitorModalProps> = ({
                   <div className="space-y-1.5">
                     <p className="text-[11px] font-bold text-[var(--text-primary)]">
                       Resultado Automático: {autoReport.passedQueries}/{autoReport.totalQueries} acertos • Nota sugerida:{' '}
-                      <span className="text-[#FFE600]">{autoReport.score.toFixed(1)} / 100</span>
+                      <span className="text-[var(--accent-yellow)]">{autoReport.score.toFixed(1)} / 100</span>
                     </p>
                     <div className="max-h-32 overflow-y-auto space-y-1">
                       {autoReport.items.map((it, idx) => (

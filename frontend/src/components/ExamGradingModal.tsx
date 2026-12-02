@@ -172,7 +172,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
   const numericGradePreview = Math.max(0, Math.min(100, Number(grade) || 0));
 
   return (
-    <div className="fixed inset-0 z-[99999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-150">
+    <div className="teacher-theme-scope fixed inset-0 z-[99999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-150">
       <div className="bg-[var(--bg-surface)] border border-purple-500/40 rounded-3xl w-full max-w-6xl max-h-[94vh] flex flex-col shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="px-6 py-4 border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-3 shrink-0 bg-[var(--bg-primary)]/40">
@@ -433,7 +433,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                             max={maxPts}
                             value={currentPts}
                             onChange={(e) => handleQuestionPointsChange(idx, e.target.value)}
-                            className="w-16 px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs font-black text-[#FFE600] text-center"
+                            className="w-16 px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs font-black text-[var(--accent-yellow)] text-center"
                           />
                           <span className="text-[10.5px] font-mono text-[var(--text-muted)]">
                             / {maxPts.toFixed(1)}
@@ -528,7 +528,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                 required
                 value={grade}
                 onChange={(e) => setGrade(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] text-sm font-black text-[#FFE600]"
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] text-sm font-black text-[var(--accent-yellow)]"
               />
             </div>
 
