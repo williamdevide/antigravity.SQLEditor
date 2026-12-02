@@ -4564,24 +4564,6 @@ agora vamos as mudanças necessárias:
 
 ---
 
-### Prompt 54
-```text
-/agente-orquestrador /grill-me /goal em toda a area de minhas turmas e telas chamadas por essa tela temos problemas de botões ou shapes com cores claras que ficam estranhos nos temas claros, use bem alternado: temas claros com objetos com cores escuras e temas escuros com objetos com cores claras
-```
-
-#### Resposta do `/grill-me`:
-- **Padrão escolhido:** Chips/badges com fundo suave bem definido + bordas e textos bem escuros (tons 800/900), e botões de ação em tons escuros sólidos (700/800) com texto branco nos temas claros (`light` e `beige`), invertendo para tons luminosos/claros nos temas escuros (`dark` e `graphite`).
-
-**Ações Executadas:**
-1. **Camada Global de Contraste Invertido (`frontend/src/index.css`):**
-   - Criado escopo `.teacher-theme-scope` com regras específicas para `html.light` e `html.beige` substituindo textos e acentos claros (`text-*-200/300/400`, `#FFE600`, `#29B6F6`), badges translúcidos lavados (`bg-*-500/15`, `bg-*-950/25`), botões sólidos e marca de corte do gráfico (`exam-cutoff-line`) por tons escuros de alto contraste.
-2. **Cobertura Completa de Minhas Turmas e Modais (`TeacherPanelView.tsx`, `StudentMonitorModal.tsx`, `ExamGradingModal.tsx`, `ExamResultsAnalyticsModal.tsx`):**
-   - Aplicado `teacher-theme-scope` no painel docente e em todos os modais acionados por ele (Monitor Ao Vivo, Correção Individual/Lote, Resultados/Gráficos/PDF, Ocorrências, Entrega Manual e Logs), além da substituição de `#FFE600` pelo token adaptativo `--accent-yellow` e classe `exam-cutoff-line`.
-3. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
-   - Adicionado teste `10.6` validando a presença e consistência do escopo de contraste claro/escuro.
-
----
-
 ### Prompt 55
 ```text
 /agente-orquestrador /grill-me /goal no corrigir todas exiba uma barra de progresso com o andamento da correção
@@ -4609,3 +4591,22 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Título da entrega truncado (`max-w-[190px] truncate`) com tooltip; todos os botões de ação uniformizados com altura `h-7`, borda e alinhamento horizontal (`flex-nowrap`), incluindo pílula estilizada **`Excluir Entrega`** com ícone e rótulo padronizados.
 3. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionado teste `10.8` validando os limites `70`, `50` e `< 50` e o layout dos controles.
+
+---
+
+### Prompt 57
+```text
+/agente-orquestrador /grill-me /goal no exportar pdf, alem do exportar todos, quero poder exportar também somente os que ficaram abaixo de 50 (reprovados)
+```
+
+#### Resposta do `/grill-me`:
+- **Critério confirmado para o relatório de reprovados:** Incluir quem tirou nota corrigida `< 50` **e também** quem não entregou a prova (lista completa de recuperação), mantendo entregas recebidas ainda `Em correção` fora dessa lista até serem corrigidas.
+
+**Ações Executadas:**
+1. **Helper de Filtro de Recuperação (`frontend/src/utils/examAnalytics.ts`):**
+   - Exportado `filterFailedOrMissingRows(rows, threshold = 50)` selecionando linhas sem entrega (`!r.delivered`) ou com nota corrigida abaixo do limite (`r.graded && r.totalScore !== null && r.totalScore < threshold`).
+2. **Exportação PDF Dual e Pré-visualização Filtrada (`frontend/src/components/ExamResultsAnalyticsModal.tsx`):**
+   - Refatorado `handleExportPdf(mode: 'all' | 'failed')` suportando **`Exportar PDF (Todos)`** e **`PDF Reprovados (< 50) (N)`** com cabeçalho, subtítulo de filtro, KPIs de recuperação (`Total Recuperação`, `Nota < 50`, `Sem Entrega`, `Média da Turma`) e tabela exclusiva para impressão.
+   - Adicionado filtro rápido na aba `Tabela de Notas` (`Todos` vs `Reprovados < 50 / Sem entrega`) para conferência antes de imprimir o PDF.
+3. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionado teste `10.9` cobrindo as fronteiras `< 50`, `50`, `>= 50`, sem entrega e em correção, além da checagem estática dos botões de exportação no modal.

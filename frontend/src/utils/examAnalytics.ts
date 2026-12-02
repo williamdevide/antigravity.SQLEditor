@@ -120,6 +120,20 @@ export function isSubmissionGraded(sub?: Partial<SavedScriptItem> | null): boole
 }
 
 /**
+ * Filtra alunos reprovados (nota corrigida abaixo do limite, padrão < 50)
+ * e alunos que não entregaram a avaliação, compondo a lista de recuperação.
+ * Entregas recebidas ainda não corrigidas (Em correção) permanecem fora da lista.
+ */
+export function filterFailedOrMissingRows(
+  rows: StudentExamResultRow[],
+  threshold = 50
+): StudentExamResultRow[] {
+  return rows.filter(
+    (r) => !r.delivered || (r.graded && r.totalScore !== null && r.totalScore < threshold)
+  );
+}
+
+/**
  * Calcula o status consolidado do processo de avaliação:
  * - active: avaliação em andamento
  * - no_submissions: encerrada sem entregas

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   computeClassAcrossExamsAnalytics,
   computeExamAnalytics,
+  filterFailedOrMissingRows,
   getGradeBadgeClasses,
   getGradeColorTier,
   type ExamProcessForAnalytics,
@@ -39,11 +40,22 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
   onPublishAllGrades,
 }) => {
   const [activeTab, setActiveTab] = useState<'table' | 'charts' | 'logs'>('table');
+  const [tableFilter, setTableFilter] = useState<'all' | 'failed'>('all');
   const [isPublishingAll, setIsPublishingAll] = useState(false);
 
   const analytics = useMemo(
     () => computeExamAnalytics(examProcess, approvedMembers),
     [examProcess, approvedMembers]
+  );
+
+  const failedOrMissingRows = useMemo(
+    () => filterFailedOrMissingRows(analytics.rows, 50),
+    [analytics.rows]
+  );
+
+  const displayedTableRows = useMemo(
+    () => (tableFilter === 'failed' ? failedOrMissingRows : analytics.rows),
+    [tableFilter, failedOrMissingRows, analytics.rows]
   );
 
   const acrossExams = useMemo(
@@ -71,18 +83,31 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
 
-  const handleExportPdf = () => {
+  const handleExportPdf = (mode: 'all' | 'failed' = 'all') => {
+    const isFailedOnly = mode === 'failed';
+    const targetRows = isFailedOnly ? failedOrMissingRows : analytics.rows;
+
+    if (isFailedOnly && targetRows.length === 0) {
+      alert('Nenhum aluno ficou abaixo de 50 pontos ou sem entrega nesta avaliação.');
+      return;
+    }
+
     const printWin = window.open('', '_blank', 'width=1200,height=850');
     if (!printWin) {
       alert('Permita pop-ups no navegador para gerar e imprimir o relatório em PDF.');
       return;
     }
 
+    const gradedBelow50Count = targetRows.filter(
+      (r) => r.delivered && r.graded && r.totalScore !== null && r.totalScore < 50
+    ).length;
+    const missingCount = targetRows.filter((r) => !r.delivered).length;
+
     const qHeadersHtml = analytics.questionHeaders
       .map((q) => `<th>${escapeHtml(q.label)}<br/><small>(máx ${q.maxPoints})</small></th>`)
       .join('');
 
-    const rowsHtml = analytics.rows
+    const rowsHtml = targetRows
       .map((r, idx) => {
         const qCells = r.questionScores
           .map((qs) => {
@@ -150,15 +175,46 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
       )
       .join('');
 
+    const kpisHtml = isFailedOnly
+      ? `
+  <div class="kpis" style="grid-template-columns: repeat(4, 1fr);">
+    <div class="kpi"><div class="kpi-label">Total Recuperação</div><div class="kpi-val">${targetRows.length} / ${analytics.classSummary.enrolledCount}</div></div>
+    <div class="kpi"><div class="kpi-label">Nota &lt; 50</div><div class="kpi-val">${gradedBelow50Count}</div></div>
+    <div class="kpi"><div class="kpi-label">Sem Entrega</div><div class="kpi-val">${missingCount}</div></div>
+    <div class="kpi"><div class="kpi-label">Média da Turma</div><div class="kpi-val">${analytics.classSummary.averageScore.toFixed(1)} pts</div></div>
+  </div>`
+      : `
+  <div class="kpis">
+    <div class="kpi"><div class="kpi-label">Entregas</div><div class="kpi-val">${analytics.classSummary.deliveredCount} / ${analytics.classSummary.enrolledCount}</div></div>
+    <div class="kpi"><div class="kpi-label">Corrigidas</div><div class="kpi-val">${analytics.classSummary.gradedCount}</div></div>
+    <div class="kpi"><div class="kpi-label">Média da Turma</div><div class="kpi-val">${analytics.classSummary.averageScore.toFixed(1)} pts</div></div>
+    <div class="kpi"><div class="kpi-label">Mediana</div><div class="kpi-val">${analytics.classSummary.medianScore.toFixed(1)} pts</div></div>
+    <div class="kpi"><div class="kpi-label">Aprovação (≥ 60)</div><div class="kpi-val">${analytics.classSummary.passRate.toFixed(1)}%</div></div>
+    <div class="kpi"><div class="kpi-label">Menor / Maior</div><div class="kpi-val">${analytics.classSummary.minScore.toFixed(0)} – ${analytics.classSummary.maxScore.toFixed(0)}</div></div>
+  </div>`;
+
+    const pdfTitle = isFailedOnly
+      ? `Relatório de Reprovados (< 50) - ${escapeHtml(examProcess.label)}`
+      : `Relatório - ${escapeHtml(examProcess.label)}`;
+    const headingText = isFailedOnly
+      ? `Relatório de Reprovados (&lt; 50 pts) • ${escapeHtml(examProcess.label)}`
+      : `Relatório de Resultados • ${escapeHtml(examProcess.label)}`;
+    const filterSubtitleNote = isFailedOnly
+      ? ` • Filtro: Nota &lt; 50 (${gradedBelow50Count}) + Sem entrega (${missingCount}) = ${targetRows.length} aluno(s)`
+      : '';
+    const tableSectionTitle = isFailedOnly
+      ? 'Alunos em Recuperação / Reprovados (&lt; 50 pts ou Sem entrega)'
+      : 'Notas por Aluno e por Questão (Escala 0–100)';
+
     const html = `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
-  <title>Relatório - ${escapeHtml(examProcess.label)}</title>
+  <title>${pdfTitle}</title>
   <style>
     @page { size: A4 landscape; margin: 12mm; }
     body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; padding: 12px; }
-    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #7c3aed; padding-bottom: 10px; margin-bottom: 14px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid ${isFailedOnly ? '#dc2626' : '#7c3aed'}; padding-bottom: 10px; margin-bottom: 14px; }
     .title { font-size: 18px; font-weight: 800; color: #1e1b4b; margin: 0; }
     .subtitle { font-size: 12px; color: #475569; margin-top: 4px; }
     .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 14px; }
@@ -176,26 +232,19 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
 <body>
   <div class="header">
     <div>
-      <h1 class="title">Relatório de Resultados • ${escapeHtml(examProcess.label)}</h1>
+      <h1 class="title">${headingText}</h1>
       <div class="subtitle">
-        Turma: <strong>${escapeHtml(className)}</strong> • Data da Prova: ${new Date(examProcess.startedAt).toLocaleString('pt-BR')} • Emitido em: ${new Date().toLocaleString('pt-BR')}
+        Turma: <strong>${escapeHtml(className)}</strong> • Data da Prova: ${new Date(examProcess.startedAt).toLocaleString('pt-BR')} • Emitido em: ${new Date().toLocaleString('pt-BR')}${filterSubtitleNote}
       </div>
     </div>
-    <button class="no-print" onclick="window.print()" style="padding:8px 14px;background:#7c3aed;color:#fff;border:none;border-radius:8px;font-weight:700;cursor:pointer;">
+    <button class="no-print" onclick="window.print()" style="padding:8px 14px;background:${isFailedOnly ? '#dc2626' : '#7c3aed'};color:#fff;border:none;border-radius:8px;font-weight:700;cursor:pointer;">
       Imprimir / Salvar PDF
     </button>
   </div>
 
-  <div class="kpis">
-    <div class="kpi"><div class="kpi-label">Entregas</div><div class="kpi-val">${analytics.classSummary.deliveredCount} / ${analytics.classSummary.enrolledCount}</div></div>
-    <div class="kpi"><div class="kpi-label">Corrigidas</div><div class="kpi-val">${analytics.classSummary.gradedCount}</div></div>
-    <div class="kpi"><div class="kpi-label">Média da Turma</div><div class="kpi-val">${analytics.classSummary.averageScore.toFixed(1)} pts</div></div>
-    <div class="kpi"><div class="kpi-label">Mediana</div><div class="kpi-val">${analytics.classSummary.medianScore.toFixed(1)} pts</div></div>
-    <div class="kpi"><div class="kpi-label">Aprovação (≥ 60)</div><div class="kpi-val">${analytics.classSummary.passRate.toFixed(1)}%</div></div>
-    <div class="kpi"><div class="kpi-label">Menor / Maior</div><div class="kpi-val">${analytics.classSummary.minScore.toFixed(0)} – ${analytics.classSummary.maxScore.toFixed(0)}</div></div>
-  </div>
+  ${kpisHtml}
 
-  <div class="section-title">Notas por Aluno e por Questão (Escala 0–100)</div>
+  <div class="section-title">${tableSectionTitle}</div>
   <table>
     <thead>
       <tr>
@@ -212,7 +261,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
   </table>
 
   ${
-    analytics.questionStats.length > 0
+    !isFailedOnly && analytics.questionStats.length > 0
       ? `<div class="section-title">Desempenho da Turma por Questão</div><div>${questionChartBars}</div>`
       : ''
   }
@@ -280,11 +329,22 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
 
             <button
               type="button"
-              onClick={handleExportPdf}
-              className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5 shadow"
+              onClick={() => handleExportPdf('all')}
+              className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5 shadow whitespace-nowrap"
             >
               <span className="material-symbols-outlined text-[15px]">picture_as_pdf</span>
-              <span>Exportar PDF</span>
+              <span>Exportar PDF (Todos)</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={failedOrMissingRows.length === 0}
+              onClick={() => handleExportPdf('failed')}
+              title="Exportar PDF apenas com alunos abaixo de 50 pontos e quem não entregou"
+              className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5 shadow whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              <span className="material-symbols-outlined text-[15px]">warning</span>
+              <span>PDF Reprovados (&lt; 50) ({failedOrMissingRows.length})</span>
             </button>
 
             <button
@@ -383,27 +443,71 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
           </div>
 
           {activeTab === 'table' && (
-            <div className="overflow-x-auto rounded-2xl border border-[var(--border-color)]">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[var(--bg-primary)] text-[var(--text-secondary)] uppercase text-[10px] font-bold border-b border-[var(--border-color)]">
-                  <tr>
-                    <th className="px-3 py-3 text-center">#</th>
-                    <th className="px-4 py-3">Aluno</th>
-                    <th className="px-3 py-3 text-center">Nota Total</th>
-                    {analytics.questionHeaders.map((qh) => (
-                      <th key={qh.label} className="px-3 py-3 text-center whitespace-nowrap">
-                        {qh.label}
-                        <span className="block text-[9px] font-normal text-[var(--text-muted)]">
-                          /{qh.maxPoints.toFixed(1)}
-                        </span>
-                      </th>
-                    ))}
-                    <th className="px-3 py-3 text-center">Situação</th>
-                    <th className="px-3 py-3 text-right">Ação</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-color)]">
-                  {analytics.rows.map((row, idx) => (
+            <div className="space-y-3">
+              {/* Filtro rápido entre Todos e Lista de Recuperação (< 50 / Sem entrega) */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTableFilter('all')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                      tableFilter === 'all'
+                        ? 'bg-purple-600 text-white shadow'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-color)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    Todos ({analytics.rows.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTableFilter('failed')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors flex items-center gap-1.5 ${
+                      tableFilter === 'failed'
+                        ? 'bg-rose-600 text-white shadow'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-color)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    <span>Reprovados &lt; 50 / Sem entrega ({failedOrMissingRows.length})</span>
+                  </button>
+                </div>
+                {tableFilter === 'failed' && (
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    Exibindo apenas alunos com nota corrigida abaixo de 50 pts ou sem entrega registrada.
+                  </span>
+                )}
+              </div>
+
+              <div className="overflow-x-auto rounded-2xl border border-[var(--border-color)]">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[var(--bg-primary)] text-[var(--text-secondary)] uppercase text-[10px] font-bold border-b border-[var(--border-color)]">
+                    <tr>
+                      <th className="px-3 py-3 text-center">#</th>
+                      <th className="px-4 py-3">Aluno</th>
+                      <th className="px-3 py-3 text-center">Nota Total</th>
+                      {analytics.questionHeaders.map((qh) => (
+                        <th key={qh.label} className="px-3 py-3 text-center whitespace-nowrap">
+                          {qh.label}
+                          <span className="block text-[9px] font-normal text-[var(--text-muted)]">
+                            /{qh.maxPoints.toFixed(1)}
+                          </span>
+                        </th>
+                      ))}
+                      <th className="px-3 py-3 text-center">Situação</th>
+                      <th className="px-3 py-3 text-right">Ação</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-color)]">
+                    {displayedTableRows.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={analytics.questionHeaders.length + 5}
+                          className="px-4 py-8 text-center text-xs text-[var(--text-muted)]"
+                        >
+                          Nenhum aluno abaixo de 50 pontos ou sem entrega nesta avaliação.
+                        </td>
+                      </tr>
+                    ) : (
+                      displayedTableRows.map((row, idx) => (
                     <tr key={row.studentUid} className="hover:bg-[var(--bg-hover)] transition-colors">
                       <td className="px-3 py-2.5 text-center font-mono text-[var(--text-muted)]">
                         {idx + 1}
@@ -485,9 +589,11 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                         )}
                       </td>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 

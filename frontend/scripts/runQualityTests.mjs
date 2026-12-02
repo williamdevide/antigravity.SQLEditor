@@ -703,6 +703,31 @@ await runTest('10.8 getGradeColorTier aplica verde >= 70, amarelo >= 50 e vermel
   assert.ok(panelSrc.includes('Excluir Entrega'));
 });
 
+await runTest('10.9 filterFailedOrMissingRows seleciona nota < 50 e sem entrega, excluindo >= 50 e em correção', () => {
+  const rows = [
+    { studentUid: 'a1', studentName: 'Aprovado 85', studentEmail: 'a1@test.com', delivered: true, graded: true, gradePublished: true, totalScore: 85, submittedAt: null, submissionId: 's1', submissionVersion: 1, submission: null, questionScores: [] },
+    { studentUid: 'a2', studentName: 'Limite 50', studentEmail: 'a2@test.com', delivered: true, graded: true, gradePublished: true, totalScore: 50, submittedAt: null, submissionId: 's2', submissionVersion: 1, submission: null, questionScores: [] },
+    { studentUid: 'a3', studentName: 'Reprovado 49.9', studentEmail: 'a3@test.com', delivered: true, graded: true, gradePublished: false, totalScore: 49.9, submittedAt: null, submissionId: 's3', submissionVersion: 1, submission: null, questionScores: [] },
+    { studentUid: 'a4', studentName: 'Reprovado 0', studentEmail: 'a4@test.com', delivered: true, graded: true, gradePublished: true, totalScore: 0, submittedAt: null, submissionId: 's4', submissionVersion: 1, submission: null, questionScores: [] },
+    { studentUid: 'a5', studentName: 'Sem Entrega', studentEmail: 'a5@test.com', delivered: false, graded: false, gradePublished: false, totalScore: null, submittedAt: null, submissionId: null, submissionVersion: 0, submission: null, questionScores: [] },
+    { studentUid: 'a6', studentName: 'Em Correção', studentEmail: 'a6@test.com', delivered: true, graded: false, gradePublished: false, totalScore: null, submittedAt: null, submissionId: 's6', submissionVersion: 1, submission: null, questionScores: [] },
+  ];
+
+  const filtered = examAnalytics.filterFailedOrMissingRows(rows, 50);
+  assert.deepEqual(
+    filtered.map((r) => r.studentUid),
+    ['a3', 'a4', 'a5']
+  );
+
+  const modalSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/ExamResultsAnalyticsModal.tsx'),
+    'utf8'
+  );
+  assert.ok(modalSrc.includes('filterFailedOrMissingRows'));
+  assert.ok(modalSrc.includes('Exportar PDF (Todos)'));
+  assert.ok(modalSrc.includes('PDF Reprovados (< 50)') || modalSrc.includes('PDF Reprovados (&lt; 50)'));
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);
