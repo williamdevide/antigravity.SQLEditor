@@ -1814,31 +1814,124 @@ export const App: React.FC = () => {
 
   // 2.3 Sistema Anti-Trapaça durante Modo Avaliação (Aluno)
   const pendingExamExitStorageKey = user ? `sqleditor_pending_exam_exit_${user.uid}` : '';
+  const pendingExamAlertsQueueKey = user ? `sqleditor_pending_exam_alerts_${user.uid}` : '';
 
-  // Reenvia ocorrência de saída/fechamento de página caso o navegador tenha encerrado antes do upload
+  const enqueuePendingExamAlert = useCallback(
+    (item: {
+      classId: string;
+      studentUid: string;
+      studentName: string;
+      studentEmail: string;
+      type: ExamAlertType;
+      details: string;
+      examSessionId?: string | null;
+      examSessionLabel?: string | null;
+    }) => {
+      if (!pendingExamAlertsQueueKey) return;
+      try {
+        const raw = localStorage.getItem(pendingExamAlertsQueueKey);
+        const list = raw ? (JSON.parse(raw) as any[]) : [];
+        const safeList = Array.isArray(list) ? list : [];
+        safeList.push(item);
+        // Limita a fila local aos 30 alertas mais recentes
+        const trimmed = safeList.slice(-30);
+        localStorage.setItem(pendingExamAlertsQueueKey, JSON.stringify(trimmed));
+      } catch (_) {}
+    },
+    [pendingExamAlertsQueueKey]
+  );
+
+  const flushPendingExamAlerts = useCallback(async () => {
+    if (!pendingExamAlertsQueueKey) return;
+    try {
+      const raw = localStorage.getItem(pendingExamAlertsQueueKey);
+      if (!raw) return;
+      const queue = JSON.parse(raw);
+      if (!Array.isArray(queue) || queue.length === 0) {
+        localStorage.removeItem(pendingExamAlertsQueueKey);
+        return;
+      }
+
+      const remaining: any[] = [];
+      let blocked = false;
+      for (let i = 0; i < queue.length; i++) {
+        if (blocked) {
+          remaining.push(queue[i]);
+          continue;
+        }
+        const item = queue[i];
+        if (!item?.classId || !item?.studentUid || !item?.type) continue;
+        const ok = await reportExamAlert({
+          classId: item.classId,
+          studentUid: item.studentUid,
+          studentName: item.studentName || 'Aluno',
+          studentEmail: item.studentEmail || '',
+          type: item.type,
+          details: item.details || '',
+          examSessionId: item.examSessionId || null,
+          examSessionLabel: item.examSessionLabel || null,
+        });
+        if (!ok) {
+          blocked = true;
+          remaining.push(item);
+        }
+      }
+
+      if (remaining.length === 0) {
+        localStorage.removeItem(pendingExamAlertsQueueKey);
+      } else {
+        localStorage.setItem(pendingExamAlertsQueueKey, JSON.stringify(remaining));
+      }
+    } catch (_) {}
+  }, [pendingExamAlertsQueueKey]);
+
+  // Reenvia ocorrência de saída/fechamento de página e fila pendente de alertas anti-trapaça
   useEffect(() => {
     if (!user || userProfile?.role !== 'aluno' || !pendingExamExitStorageKey) return;
     try {
       const raw = localStorage.getItem(pendingExamExitStorageKey);
-      if (!raw) return;
-      localStorage.removeItem(pendingExamExitStorageKey);
-      const parsed = JSON.parse(raw);
-      if (parsed?.classId && parsed?.studentUid) {
-        reportExamAlert({
-          classId: parsed.classId,
-          studentUid: parsed.studentUid,
-          studentName: parsed.studentName || userProfile.displayName || 'Aluno',
-          studentEmail: parsed.studentEmail || userProfile.email || '',
-          type: 'page_exit_attempt',
-          details:
-            parsed.details ||
-            'Aluno saiu da página ou fechou a guia durante a avaliação (registro recuperado ao retornar).',
-          examSessionId: parsed.examSessionId || null,
-          examSessionLabel: parsed.examSessionLabel || null,
-        });
+      if (raw) {
+        localStorage.removeItem(pendingExamExitStorageKey);
+        const parsed = JSON.parse(raw);
+        if (parsed?.classId && parsed?.studentUid) {
+          reportExamAlert({
+            classId: parsed.classId,
+            studentUid: parsed.studentUid,
+            studentName: parsed.studentName || userProfile.displayName || 'Aluno',
+            studentEmail: parsed.studentEmail || userProfile.email || '',
+            type: 'page_exit_attempt',
+            details:
+              parsed.details ||
+              'Aluno saiu da página ou fechou a guia durante a avaliação (registro recuperado ao retornar).',
+            examSessionId: parsed.examSessionId || null,
+            examSessionLabel: parsed.examSessionLabel || null,
+          });
+        }
       }
     } catch (_) {}
-  }, [user, userProfile?.role, userProfile?.displayName, userProfile?.email, pendingExamExitStorageKey]);
+
+    flushPendingExamAlerts();
+    const retryInterval = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        flushPendingExamAlerts();
+      }
+    }, 60000);
+    const handleFocusRetry = () => {
+      flushPendingExamAlerts();
+    };
+    window.addEventListener('focus', handleFocusRetry);
+    return () => {
+      window.clearInterval(retryInterval);
+      window.removeEventListener('focus', handleFocusRetry);
+    };
+  }, [
+    user,
+    userProfile?.role,
+    userProfile?.displayName,
+    userProfile?.email,
+    pendingExamExitStorageKey,
+    flushPendingExamAlerts,
+  ]);
 
   const handlePersistPageExitAttempt = useCallback(
     (details: string) => {
@@ -1895,7 +1988,7 @@ export const App: React.FC = () => {
         message: severityMessage,
         count: violationCountRef.current,
       });
-      reportExamAlert({
+      const alertPayload = {
         classId: userProfile.classId,
         studentUid: user.uid,
         studentName: userProfile.displayName || user.displayName || 'Aluno',
@@ -1905,12 +1998,20 @@ export const App: React.FC = () => {
         examSessionId: latestClass?.activeExamSessionId || activeClassItem?.activeExamSessionId || null,
         examSessionLabel:
           latestClass?.activeExamSessionLabel || activeClassItem?.activeExamSessionLabel || null,
-      }).then((sentOk) => {
-        // Evita duplicação ao retornar caso o envio imediato antes de fechar a guia já tenha concluído
-        if (sentOk && type === 'page_exit_attempt' && pendingExamExitStorageKey) {
-          try {
-            localStorage.removeItem(pendingExamExitStorageKey);
-          } catch (_) {}
+      };
+      reportExamAlert(alertPayload).then((sentOk) => {
+        if (sentOk) {
+          // Evita duplicação ao retornar caso o envio imediato antes de fechar a guia já tenha concluído
+          if (type === 'page_exit_attempt' && pendingExamExitStorageKey) {
+            try {
+              localStorage.removeItem(pendingExamExitStorageKey);
+            } catch (_) {}
+          }
+          return;
+        }
+        // Enfileira localmente para retry automático caso o Firestore falhe por cota ou rede
+        if (type !== 'page_exit_attempt') {
+          enqueuePendingExamAlert(alertPayload);
         }
       });
     },
@@ -1920,6 +2021,7 @@ export const App: React.FC = () => {
       activeClassItem?.activeExamSessionId,
       activeClassItem?.activeExamSessionLabel,
       pendingExamExitStorageKey,
+      enqueuePendingExamAlert,
     ]
   );
 
@@ -2013,7 +2115,17 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  // Economia máxima Firestore: espelho ao vivo envia apenas no Modo Avaliação (throttle 15s + dedup por hash)
+  // Limpa timer de espelhamento ao vivo somente ao desmontar o App
+  useEffect(() => {
+    return () => {
+      if (liveSyncTimerRef.current) {
+        window.clearTimeout(liveSyncTimerRef.current);
+        liveSyncTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Economia máxima Firestore: espelho ao vivo envia apenas no Modo Avaliação (throttle 60s + dedup por hash)
   useEffect(() => {
     if (
       !user ||
@@ -2029,7 +2141,7 @@ export const App: React.FC = () => {
       return;
     }
 
-    const throttleMs = 15000;
+    const throttleMs = 60000;
     const elapsed = Date.now() - lastLiveSyncAtRef.current;
     if (elapsed >= throttleMs) {
       if (liveSyncTimerRef.current) {
@@ -2044,13 +2156,6 @@ export const App: React.FC = () => {
         pushStudentLiveStateNow();
       }, waitMs);
     }
-
-    return () => {
-      if (liveSyncTimerRef.current) {
-        window.clearTimeout(liveSyncTimerRef.current);
-        liveSyncTimerRef.current = null;
-      }
-    };
   }, [
     user,
     userProfile?.role,
@@ -2212,31 +2317,63 @@ export const App: React.FC = () => {
     };
   }, [liveMirrorTargetsKey]);
 
-  // 3. Entregar Avaliação (Aluno envia apenas as abas oficiais da prova, ignorando abas de exemplos)
+  // 3. Entregar Avaliação (Aluno envia apenas as abas oficiais da prova, com backup local e fallback .sql offline)
   const handleDeliverExam = useCallback(async () => {
     if (!user || !userProfile || !userProfile.classId) return;
     if (!window.confirm('Deseja realmente entregar sua avaliação agora? O professor receberá suas respostas oficiais versionadas com segurança.')) return;
 
+    const latestClass = activeClassItemRef.current;
+    const resolvedClassName = latestClass?.name || activeClassName || 'Turma';
+    const resolvedExamTitle =
+      latestClass?.activeExamSessionLabel ||
+      (resolvedClassName ? `Avaliação ${resolvedClassName}` : 'Avaliação SQL');
+    const resolvedStudentName = userProfile.displayName || user.displayName || 'Aluno';
+    const resolvedStudentEmail = userProfile.email || user.email || '';
+
+    const currentTabs = tabsRef.current;
+    const currentTabId = activeTabIdRef.current;
+    const liveEditorValue = editorRef.current ? editorRef.current.getValue() : null;
+    const officialExamTabs = currentTabs.filter((t) => t.isProtectedExamTab);
+    const tabsToSubmit = officialExamTabs.length > 0 ? officialExamTabs : currentTabs;
+
+    const combinedContent = tabsToSubmit
+      .map((t) => {
+        const tabContent =
+          t.id === currentTabId && typeof liveEditorValue === 'string'
+            ? liveEditorValue
+            : t.content || '';
+        return `-- === ABA: ${t.title} ===\n${tabContent}\n`;
+      })
+      .join('\n\n');
+
+    // Backup local preventivo antes de tentar o envio ao Firestore
+    try {
+      localStorage.setItem(
+        `sqleditor_last_exam_submission_backup_${user.uid}`,
+        JSON.stringify({
+          savedAt: new Date().toISOString(),
+          classId: userProfile.classId,
+          className: resolvedClassName,
+          examTitle: resolvedExamTitle,
+          studentName: resolvedStudentName,
+          studentEmail: resolvedStudentEmail,
+          content: combinedContent,
+        })
+      );
+    } catch (_) {}
+
     try {
       setIsExecuting(true);
-      const currentTabs = tabsRef.current;
-      const officialExamTabs = currentTabs.filter((t) => t.isProtectedExamTab);
-      const tabsToSubmit = officialExamTabs.length > 0 ? officialExamTabs : currentTabs;
-
-      const combinedContent = tabsToSubmit
-        .map(t => `-- === ABA: ${t.title} ===\n${t.content || ''}\n`)
-        .join('\n\n');
-
       const createdSubmission = await submitExam({
         classId: userProfile.classId,
-        className: activeClassName || 'Turma',
+        className: resolvedClassName,
         studentUid: user.uid,
-        studentName: userProfile.displayName || 'Aluno',
-        studentEmail: userProfile.email || '',
-        examTitle: activeClassItem?.activeExamSessionLabel || (activeClassName ? `Avaliação ${activeClassName}` : 'Avaliação SQL'),
+        studentName: resolvedStudentName,
+        studentEmail: resolvedStudentEmail,
+        examTitle: resolvedExamTitle,
         content: combinedContent,
-        examSessionId: activeClassItem?.activeExamSessionId || null,
-        examSessionLabel: activeClassItem?.activeExamSessionLabel || null,
+        examSessionId: latestClass?.activeExamSessionId || null,
+        examSessionLabel: latestClass?.activeExamSessionLabel || null,
       });
       setDeliveredExamScripts((prev) => [
         createdSubmission,
@@ -2245,7 +2382,46 @@ export const App: React.FC = () => {
       alert('Avaliação entregue com sucesso! Suas respostas foram enviadas e versionadas com segurança.');
     } catch (err: any) {
       console.error('[handleDeliverExam Error]', err);
-      alert('Erro ao entregar avaliação: ' + (err?.message || 'Erro inesperado'));
+      // Fallback automático offline: baixa arquivo .sql com identificação e respostas completas
+      try {
+        const nowIso = new Date().toISOString();
+        const safeFileStudent = resolvedStudentName
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '') || 'aluno';
+        const stamp = nowIso.replace(/[:.]/g, '-').slice(0, 19);
+        const contingencyHeader = [
+          `-- ==============================================================`,
+          `-- ENTREGA DE CONTINGÊNCIA OFFLINE - SQLEditor SENAI`,
+          `-- Aluno: ${resolvedStudentName} (${resolvedStudentEmail})`,
+          `-- Turma: ${resolvedClassName}`,
+          `-- Avaliação: ${resolvedExamTitle}`,
+          `-- Data/Hora Local: ${new Date().toLocaleString('pt-BR')} (${nowIso})`,
+          `-- ==============================================================`,
+          ``,
+        ].join('\n');
+        const blob = new Blob([contingencyHeader + combinedContent], {
+          type: 'text/sql;charset=utf-8;',
+        });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `ENTREGA_CONTINGENCIA_${safeFileStudent}_${stamp}.sql`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+      } catch (downloadErr) {
+        console.warn('[handleDeliverExam Contingency Download Error]', downloadErr);
+      }
+
+      alert(
+        `Não foi possível enviar para a nuvem agora (${err?.message || 'Erro inesperado'}).\n\n` +
+          'Para sua segurança, uma cópia de segurança (.sql) foi baixada automaticamente no seu computador e suas respostas continuam intactas na tela.\n\n' +
+          'Aguarde alguns instantes e clique novamente em "Entregar Avaliação" (ou envie o arquivo baixado ao professor se solicitado).'
+      );
     } finally {
       setIsExecuting(false);
     }

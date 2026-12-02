@@ -321,7 +321,7 @@ export async function submitExam(params: {
 }): Promise<SavedScriptItem> {
   const now = new Date().toISOString();
 
-  // Busca histórico prévio do aluno para versionamento preservado
+  // Busca histórico prévio do aluno para versionamento preservado na sessão atual
   let previousSubmissionsCount = 0;
   try {
     const prevQ = query(
@@ -329,43 +329,61 @@ export async function submitExam(params: {
       where('authorUid', '==', params.studentUid),
       where('category', '==', 'exam_submission')
     );
-    const snap = await getDocs(prevQ);
+    const snap = await withFirestoreTimeout(
+      getDocs(prevQ),
+      10000,
+      'consultar versões anteriores da entrega'
+    );
     const classSubs: SavedScriptItem[] = [];
     snap.forEach((d) => {
       const data = d.data() as Omit<SavedScriptItem, 'id'>;
-      if ((data.classIds || []).includes(params.classId)) {
+      const belongsToClass = (data.classIds || []).includes(params.classId);
+      const belongsToSession = !params.examSessionId || data.examSessionId === params.examSessionId;
+      if (belongsToClass && belongsToSession) {
         classSubs.push({ id: d.id, ...data });
       }
     });
     previousSubmissionsCount = classSubs.length;
 
-    // Marca versões anteriores com isLatestSubmission = false
+    // Marca versões anteriores com isLatestSubmission = false apenas quando houver atualizações pendentes
     const batch = writeBatch(db);
+    let pendingBatchUpdates = 0;
     classSubs.forEach((sub) => {
       if (sub.isLatestSubmission !== false) {
         batch.update(doc(db, 'savedScripts', sub.id), { isLatestSubmission: false });
+        pendingBatchUpdates += 1;
       }
     });
-    await batch.commit();
+    if (pendingBatchUpdates > 0) {
+      await withFirestoreTimeout(
+        batch.commit(),
+        10000,
+        'atualizar versão anterior da entrega'
+      );
+    }
   } catch (err) {
     console.warn('[submitExam] Falha ao consultar envios anteriores para versionamento:', err);
   }
 
   const nextVersion = previousSubmissionsCount + 1;
   const versionSuffix = nextVersion > 1 ? ` (Versão ${nextVersion})` : '';
+  const safeStudentName = (params.studentName || 'Aluno').trim().slice(0, 100) || 'Aluno';
+  const safeStudentEmail = (params.studentEmail || '').trim().slice(0, 150);
+  const safeTitle = `[Entrega] ${params.examTitle} - ${safeStudentName}${versionSuffix}`.slice(0, 250);
+  const safeDescription = `Resolução da avaliação enviada pelo aluno em ${new Date().toLocaleString('pt-BR')} (Envio v${nextVersion})`.slice(0, 500);
 
   const payload = {
-    title: `[Entrega] ${params.examTitle} - ${params.studentName}${versionSuffix}`,
-    description: `Resolução da avaliação enviada pelo aluno em ${new Date().toLocaleString('pt-BR')} (Envio v${nextVersion})`,
-    content: params.content,
+    title: safeTitle,
+    description: safeDescription,
+    content: (params.content || '').slice(0, 1000000),
     authorUid: params.studentUid,
-    authorName: params.studentName,
-    authorEmail: params.studentEmail,
+    authorName: safeStudentName,
+    authorEmail: safeStudentEmail,
     authorRole: 'aluno' as UserRole,
     category: 'exam_submission' as SavedScriptCategory,
     classIds: [params.classId],
-    examSessionId: params.examSessionId || null,
-    examSessionLabel: params.examSessionLabel || null,
+    examSessionId: params.examSessionId ? params.examSessionId.slice(0, 128) : null,
+    examSessionLabel: params.examSessionLabel ? params.examSessionLabel.slice(0, 120) : null,
     submissionVersion: nextVersion,
     isLatestSubmission: true,
     submittedAt: now,
@@ -373,7 +391,11 @@ export async function submitExam(params: {
     updatedAt: now,
   };
 
-  const docRef = await addDoc(collection(db, 'savedScripts'), payload);
+  const docRef = await withFirestoreTimeout(
+    addDoc(collection(db, 'savedScripts'), payload),
+    15000,
+    'entregar a avaliação'
+  );
   return {
     id: docRef.id,
     ...payload,
@@ -384,16 +406,21 @@ export async function submitExam(params: {
  * Busca todas as entregas de avaliação de uma turma para o professor corrigir
  */
 export async function getExamSubmissions(classId: string): Promise<SavedScriptItem[]> {
+  if (!classId) return [];
   try {
     const q = query(
       collection(db, 'savedScripts'),
-      where('category', '==', 'exam_submission')
+      where('classIds', 'array-contains', classId)
     );
-    const snap = await getDocs(q);
+    const snap = await withFirestoreTimeout(
+      getDocs(q),
+      12000,
+      'buscar entregas de avaliações'
+    );
     const submissions: SavedScriptItem[] = [];
     snap.forEach((d) => {
       const data = d.data() as Omit<SavedScriptItem, 'id'>;
-      if ((data.classIds || []).includes(classId)) {
+      if (data.category === 'exam_submission' && !data.isTemporary) {
         submissions.push({ id: d.id, ...data });
       }
     });

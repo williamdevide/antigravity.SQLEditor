@@ -417,6 +417,58 @@ await runTest('8.3 firestore.rules inclui regras de exam_sessions para criação
   assert.ok(rules.includes('match /exam_sessions/{sessionId}'));
 });
 
+// ---------------------------------------------------------------------------
+// 9. Resiliência de Avaliação, Economia de Cota Firestore e Correção de Alt+Tab
+// ---------------------------------------------------------------------------
+await runTest('9.1 Economia de cota: live state 60s, throttle de presença e query de entregas filtrada por classIds', () => {
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/App.tsx'), 'utf8');
+  const realtimeSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/services/classroomRealtimeService.ts'),
+    'utf8'
+  );
+  const scriptSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/services/scriptService.ts'),
+    'utf8'
+  );
+
+  assert.ok(appSrc.includes('const throttleMs = 60000;'), 'App.tsx deve usar throttle de 60s no espelhamento ao vivo');
+  assert.ok(realtimeSrc.includes('PRESENCE_THROTTLE_MS'), 'classroomRealtimeService deve aplicar throttle em updateClassPresence');
+  assert.ok(realtimeSrc.includes('withFirestoreTimeout') && realtimeSrc.includes('exam_alerts'), 'reportExamAlert deve usar timeout explícito');
+  assert.ok(
+    scriptSrc.includes("where('classIds', 'array-contains', classId)"),
+    'getExamSubmissions deve filtrar por classIds no servidor'
+  );
+});
+
+await runTest('9.2 Anti-trapaça: handleWindowBlur detecta Alt+Tab mesmo com foco no Monaco Editor', () => {
+  const antiCheatSrc = fs
+    .readFileSync(path.join(FRONTEND_DIR, 'src/hooks/useExamAntiCheat.ts'), 'utf8')
+    .replace(/\s+/g, ' ');
+  assert.equal(
+    antiCheatSrc.includes("activeEl && (activeEl.closest('#root')"),
+    false,
+    'Não deve ignorar window_blur genericamente quando activeEl pertence a #root'
+  );
+  assert.ok(
+    antiCheatSrc.includes("activeEl.tagName === 'IFRAME' && (activeEl.closest('#root')"),
+    'Deve ignorar apenas foco em <iframe> interno da aplicação'
+  );
+});
+
+await runTest('9.3 Entrega resiliente: submitExam com timeout/batch seguro e fallback offline ENTREGA_CONTINGENCIA', () => {
+  const scriptSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/services/scriptService.ts'),
+    'utf8'
+  );
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/App.tsx'), 'utf8');
+
+  assert.ok(scriptSrc.includes('pendingBatchUpdates > 0'), 'submitExam não deve commitar batch vazio');
+  assert.ok(scriptSrc.includes("'entregar a avaliação'"), 'submitExam deve usar withFirestoreTimeout');
+  assert.ok(appSrc.includes('const latestClass = activeClassItemRef.current;'), 'handleDeliverExam deve evitar stale closure');
+  assert.ok(appSrc.includes('ENTREGA_CONTINGENCIA_'), 'handleDeliverExam deve gerar download de contingência .sql em falha');
+  assert.ok(appSrc.includes('sqleditor_pending_exam_alerts_'), 'App.tsx deve enfileirar alertas anti-trapaça em falha');
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

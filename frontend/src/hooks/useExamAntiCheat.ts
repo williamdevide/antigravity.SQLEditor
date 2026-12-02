@@ -234,10 +234,11 @@ export function useExamAntiCheat({
           return;
         }
 
-        // Se o elemento ativo atual no DOM pertence à aplicação ou aos seus portais flutuantes
+        // Ignora apenas se o foco estiver em um <iframe> interno pertencente à aplicação
         const activeEl = document.activeElement;
         if (
           activeEl &&
+          activeEl.tagName === 'IFRAME' &&
           (activeEl.closest('#root') ||
             activeEl.closest('[data-sql-app-portal="true"]') ||
             activeEl.closest('[data-allow-exam-context="true"]'))

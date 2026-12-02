@@ -40,6 +40,9 @@ import type {
   UserRole,
 } from '../types';
 
+const PRESENCE_THROTTLE_MS = 90000;
+const lastPresenceWriteByKey = new Map<string, { atMs: number; isOnline: boolean }>();
+
 /**
  * Atualiza ou registra o status de presença online de um usuário na turma
  */
@@ -55,6 +58,19 @@ export async function updateClassPresence(params: {
 }): Promise<void> {
   if (!params.classId || !params.uid) return;
   const docId = `${params.classId}_${params.uid}`;
+  const nowMs = Date.now();
+  const prevWrite = lastPresenceWriteByKey.get(docId);
+
+  // Evita gravações redundantes em sequência quando o usuário já está marcado como online
+  if (
+    params.isOnline === true &&
+    prevWrite?.isOnline === true &&
+    nowMs - prevWrite.atMs < PRESENCE_THROTTLE_MS
+  ) {
+    return;
+  }
+
+  lastPresenceWriteByKey.set(docId, { atMs: nowMs, isOnline: params.isOnline });
   const safeName = formatStudentDisplayName(params.displayName, params.email).slice(0, 100);
   try {
     await withFirestoreTimeout(
@@ -70,7 +86,7 @@ export async function updateClassPresence(params: {
           photoURL: (params.photoURL || '').slice(0, 1000),
           isOnline: params.isOnline,
           lastSeenAt: serverTimestamp(),
-          clientUpdatedAtMs: Date.now(),
+          clientUpdatedAtMs: nowMs,
           activeView: (params.activeView || 'workspace').slice(0, 100),
         },
         { merge: true }
@@ -79,6 +95,12 @@ export async function updateClassPresence(params: {
       'atualizar presença na turma'
     );
   } catch (err) {
+    // Reverte controle de throttle em caso de falha para permitir nova tentativa
+    if (prevWrite) {
+      lastPresenceWriteByKey.set(docId, prevWrite);
+    } else {
+      lastPresenceWriteByKey.delete(docId);
+    }
     console.warn('[ClassroomRealtime] Erro ao atualizar presença:', err);
   }
 }
@@ -379,12 +401,12 @@ export async function reportExamAlert(params: {
   if (!params.classId || !params.studentUid) return false;
   try {
     const payload: Record<string, any> = {
-      classId: params.classId,
-      studentUid: params.studentUid,
-      studentName: params.studentName || 'Aluno',
-      studentEmail: params.studentEmail || '',
+      classId: params.classId.slice(0, 128),
+      studentUid: params.studentUid.slice(0, 128),
+      studentName: (params.studentName || 'Aluno').slice(0, 100),
+      studentEmail: (params.studentEmail || '').slice(0, 150),
       type: params.type,
-      details: params.details,
+      details: (params.details || '').slice(0, 1000),
       createdAt: new Date().toISOString(),
       acknowledged: false,
     };
@@ -394,7 +416,11 @@ export async function reportExamAlert(params: {
     if (params.examSessionLabel) {
       payload.examSessionLabel = params.examSessionLabel.slice(0, 120);
     }
-    await addDoc(collection(db, 'exam_alerts'), payload);
+    await withFirestoreTimeout(
+      addDoc(collection(db, 'exam_alerts'), payload),
+      10000,
+      'registrar alerta de avaliação'
+    );
     return true;
   } catch (err) {
     console.warn('[ClassroomRealtime] Erro ao reportar alerta de avaliação:', err);

@@ -4488,3 +4488,32 @@ tem uma aluno que logou na plataforma mas não aparece para que o professor colo
    - `requestJoinClass` verifica se o documento `users/{uid}` já existe no Firestore — caso estivesse ausente (apenas fallback local), cria automaticamente o registro completo via `setDoc`, além de verificar se já existe vínculo em `class_members` e isolar auditoria em `try/catch`.
 3. **Deploy e Validação:**
    - Publicadas as novas `firestore.rules`, validados testes (`test:quality`) e build de produção.
+
+---
+
+### Prompt 52
+```text
+/grill-me /goal estou com uma avaliação ocorrendo para uma turma agora, já tive outra avaliação para outra turma de manhã e funcionou normal. na de agora, derepente parou de dar os avisos de trapaça (testei e não deu) e os alunos não estão conseguindo realizar a entrega da avaliação. verifique o problema, corrija imediatamente, mas o mais importante, os alunos não podem perder a instancia que estão realizando da prova.
+```
+
+#### Respostas do `/grill-me`:
+1. **Sintoma observado:** Erro de cota/timeout ou travamento ao clicar em Entregar + alertas não chegam no painel do professor (cota Spark diária de 20.000 writes do Firestore estourada após 2 avaliações no mesmo dia).
+2. **Ação imediata para a turma em prova:** Ativar o plano Blaze no Firebase Console para destravar a cota em ~1-2 min sem os alunos darem F5 e sem perder nenhuma instância aberta + otimizar o código para caber na faixa gratuita.
+3. **Nível de economia escolhido:** Intervalo de 60s no espelho ao vivo + throttle de 90s na presença + otimização de queries + correção do Alt+Tab anti-cola + fallback offline na entrega.
+
+**Ações Executadas:**
+1. **Diagnóstico de Causa Raiz & Proteção da Instância Ativa:**
+   - Confirmada saturação da cota diária gratuita (Spark: 20k writes/dia) causada pelo somatório de 2 turmas no mesmo dia com espelhamento ao vivo a cada 15s e heartbeats de presença sem throttle em eventos de foco.
+   - Identificados e corrigidos também bugs latentes no código: `handleWindowBlur` em `useExamAntiCheat.ts` cancelava alertas de Alt+Tab quando o cursor permanecia no Monaco Editor dentro de `#root`; `submitExam` não tinha timeout nem verificação de `batch` vazio; e `handleDeliverExam` sofria de *stale closure* em `activeClassItem` e não possuía fallback offline.
+2. **Economia de Cota Firestore (`classroomRealtimeService.ts`, `scriptService.ts`, `App.tsx`):**
+   - Adicionado throttle em memória de 90s (`PRESENCE_THROTTLE_MS`) por `${classId}_${uid}` em `updateClassPresence` (liberando transições offline/online imediatamente) e timeout explícito de 10s em `reportExamAlert`.
+   - Otimizada `getExamSubmissions(classId)` para consultar `where('classIds', 'array-contains', classId)` com timeout de 12s em vez de ler entregas de todas as turmas.
+   - Espelhamento ao vivo (`syncStudentLiveState` em `App.tsx`) ajustado para intervalo de **60s** com deduplicação por hash e correção do cleanup do `useEffect` (impedindo reset de timer a cada tecla digitada).
+3. **Correção Anti-Trapaça Alt+Tab & Fila de Retry (`useExamAntiCheat.ts`, `App.tsx`):**
+   - Corrigido `handleWindowBlur` para ignorar apenas `<iframe>` interno pertencente à aplicação, restaurando a detecção de troca de janela (Alt+Tab) mesmo com foco ativo no Monaco Editor.
+   - Implementada fila local resiliente (`sqleditor_pending_exam_alerts_${uid}`) para reenviar alertas anti-trapaça que falharem por rede ou cota.
+4. **Entrega Blindada Zero-Perda com Fallback Offline (`scriptService.ts`, `App.tsx`):**
+   - `submitExam` agora usa `withFirestoreTimeout`, filtra versões anteriores pela turma e `examSessionId`, evita `batch.commit()` vazio (`pendingBatchUpdates > 0`) e sanitiza/trunca todos os campos segundo `firestore.rules`.
+   - `handleDeliverExam` lê `activeClassItemRef.current` e o texto ao vivo do `editorRef.current`, grava backup preventivo em `localStorage` (`sqleditor_last_exam_submission_backup_${uid}`) e, em caso de erro na nuvem, baixa automaticamente `ENTREGA_CONTINGENCIA_<aluno>_<timestamp>.sql` preservando as abas abertas na tela.
+5. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionada seção 9 (`9.1`, `9.2`, `9.3`) validando economia de cota, correção de Alt+Tab e entrega com fallback offline.
