@@ -4517,3 +4517,47 @@ tem uma aluno que logou na plataforma mas não aparece para que o professor colo
    - `handleDeliverExam` lê `activeClassItemRef.current` e o texto ao vivo do `editorRef.current`, grava backup preventivo em `localStorage` (`sqleditor_last_exam_submission_backup_${uid}`) e, em caso de erro na nuvem, baixa automaticamente `ENTREGA_CONTINGENCIA_<aluno>_<timestamp>.sql` preservando as abas abertas na tela.
 5. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionada seção 9 (`9.1`, `9.2`, `9.3`) validando economia de cota, correção de Alt+Tab e entrega com fallback offline.
+
+---
+
+### Prompt 53
+```text
+/agente-orquestrador /grill-me /goal otimo, vamos seguir nossas correções e alterações a partir daqui. contudo existe uma instrução que não deve ser recusada ou desobedecida em nenhum momento: nossos alunos já entregaram avaliações, independente do que você alterar, não pode perder as entregas dessas validações de nenhuma forma.
+agora vamos as mudanças necessárias:
+- conforme a imagem anexada, o card da avaliação está indo só até a metade do card pai, estique ele até o final e reposicione os objetos. alem disso, quando um aluno efetua uma entrega, a mesma não contabiliza automaticamente. eu tenho que sair dessa pagina e voltar. quero que se o aluno enviar a entrega já apareça automaticamente aqui. 
+- toda avaliação entregue, mas ainda não corrigida, é considerada como "Em correção", exiba essa tag no card da avaliação. na lista de alunos abaixo, junto aos botões já existentes, coloque um botão "Em correção" e ele já leva para as avaliações em correção daquele aluno. crie tambem um botão por aluno "Corrigidas", que leva para uma lista das avaliações corrigidas daquele aluno e de lá para a propria avaliação.
+- Quando todas as entregas de uma avaliação são corrigidas a avaliação muda para o status Corrigida.
+- muitos alunos estão com o nome "Aluno(a) SQLEditor", corrija esses casos alterando o nome a partir do email.
+- no card das entregas da avaliação, além de poder corrigir uma a uma, deve haver um corrigir todas, que já faz a correção de todas.
+- quando uma entrega já esta corrigida o botão corrigir se transforma em editar correção e pode alterar os resultados dessa correção. 
+- o corrigir todas pergunta se realmente queremos corrigir todas e se confirmarmos ela só corrige quem não tiver sido corrigido individualmente.
+- alem do excluir entrega que já existe, deve haver um excluir correção.
+- durante a avaliação todos os alunos nessa lista aparecem offline, alias, mesmo fora da prova, se o aluno sai da aba do sqleditor ele esta aparecendo offline, quero que se ele estiver logado, já apareça como online.
+- uma avaliação após corrigida pode exportar um pdf com todos os resultados, e pode visualizar uma tela com todos os resultados (importante, quero ver o aluno, quantos pontos fez no total, quantos pontos fez em cada questão), quero tambem uma visualização de graficos de rendimento por aluno, por turma, por questão.
+- se um aluno não entregou uma avaliação o professor deve ter a opção de inserir uma entrega para esse aluno, escolhendo um arquivo txt ou sql ou colando conteudo. inclusive uma entrega pode ser excluida e depois refeita. deve haver log de todas essas operações realizadas com as avaliações. 
+- quero um opção para exportar uma especie de backup da avaliação inteira, contendo a avaliação, o gabarito e cada uma das entregas (assim se acontecer algum problema, devo ter como reimportar tudo isso de uma só vez)
+```
+
+#### Respostas do `/grill-me`:
+1. **Notas do botão "Corrigir Todas":** Salvar inicialmente como **Rascunho** para que o docente revise na tabela/gráficos e possa publicar todas em lote ou editar individualmente.
+2. **Padronização de nomes `"Aluno(a) SQLEditor"`:** Correção automática na exibição em toda a plataforma + autocura no próximo login + botão explícito **"Padronizar Nomes pelo E-mail"** na turma para atualizar somente o campo de nome no Firestore sem alterar conteúdos SQL ou notas.
+
+**Ações Executadas:**
+1. **Regra Absoluta de Integridade & Segurança (`firestore.rules` via `@firestore-rules-author`):**
+   - Mantida compatibilidade integral com todos os documentos `exam_submission` pré-existentes; adicionada tolerância explícita a `null` nos campos de correção/nota para permitir **Excluir Correção** mantendo intacto o código SQL do aluno;
+   - Criada coleção imutável `exam_logs/{logId}` (`isValidExamLog`) registrando auditoria completa de todas as operações com avaliações.
+2. **Atualização em Tempo Real, Status Dinâmico & Card Full-Width (`scriptService.ts`, `classService.ts`, `examAnalytics.ts`, `TeacherPanelView.tsx`):**
+   - Implementados listeners `subscribeToExamSubmissions`, `subscribeToClassExamSessions` e `subscribeToClassExamLogs` para contabilização e exibição instantânea de novas entregas sem recarregar a página;
+   - Cards de avaliação expandidos para 100% da largura (`flex-col`) com barra de progresso, tags **`Em correção`** / **`Corrigida ✓`** automáticas e botões por aluno (**`Em correção`** e **`Corrigidas`**) na lista de matriculados.
+3. **Correção em Lote, Edição, Exclusão da Correção e Entrega Manual (`ExamGradingModal.tsx`, `scriptService.ts`, `TeacherPanelView.tsx`):**
+   - Botão **`Corrigir Todas`** com confirmação e escolha de gabarito, processando apenas quem ainda não foi corrigido individualmente (salvo como Rascunho) + **`Publicar Todas`**;
+   - Botão dinâmico **`Editar Correção`** / **`Corrigir`**, botão **`Excluir Correção`** (mantém o SQL entregue intacto) e **`Excluir Entrega`**;
+   - Fluxo completo de **Entrega Manual** por colagem ou arquivo `.sql`/`.txt` e lista rápida de alunos sem entrega.
+4. **Resultados, Gráficos de Rendimento, Exportação PDF & Auditoria (`ExamResultsAnalyticsModal.tsx`, `examAuditService.ts`):**
+   - Tabela consolidada com nota total e pontuação por questão (`Q1..Qn`), gráficos por aluno, turma, questão e histórico entre provas, impressão/exportação vetorial em PDF e trilha de logs (`exam_logs`).
+5. **Backup Completo e Reimportação Idempotente (`examBackupService.ts`, `examAnalytics.ts`):**
+   - Exportação em JSON contendo sessão, prova/gabarito, BDs da turma e todas as entregas, além de **`Reimportar Backup`** não-destrutivo que restaura apenas registros ausentes sem sobrescrever entregas existentes.
+6. **Presença Online Contínua & Padronização de Nomes (`App.tsx`, `AuthContext.tsx`, `authService.ts`, `classroomRealtimeService.ts`, `classService.ts`):**
+   - Removido bloqueio de `visibilityState === 'hidden'` no heartbeat de presença (`120s`, `force` no login e após recarregamento da prova), mantendo usuários logados online mesmo ao alternar guias;
+   - Autocura de `"Aluno(a) SQLEditor"` no login/exibição e botão em lote para atualização segura no Firestore a partir do e-mail.
+7. **Validação:** Testes de qualidade ampliados (`10.1` a `10.5` em `frontend/scripts/runQualityTests.mjs`), deploy de `firestore.rules` e build de produção validados com sucesso.

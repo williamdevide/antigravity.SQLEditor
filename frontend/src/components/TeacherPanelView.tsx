@@ -19,6 +19,8 @@ import {
   getClassExamSessions,
   updateExamSessionLabel,
   deleteExamSession,
+  subscribeToClassExamSessions,
+  standardizeClassStudentNames,
 } from '../services/classService';
 import {
   saveScript,
@@ -28,12 +30,32 @@ import {
   deleteScriptsBatch,
   getExamSubmissions,
   gradeExamSubmission,
+  subscribeToExamSubmissions,
+  clearExamSubmissionGrade,
+  publishExamGradesBatch,
+  createManualExamSubmission,
   NORMAL_GLOBAL_CLASS_ID,
   getNormalGlobalScripts,
   ensureNormalGlobalSeeded,
   restoreMissingBuiltInNormalMaterials,
   copyNormalMaterialsToClass,
 } from '../services/scriptService';
+import { autoGradeStudentSubmission } from '../services/autoGraderService';
+import {
+  logExamAuditEvent,
+  subscribeToClassExamLogs,
+  EXAM_AUDIT_ACTION_LABELS,
+} from '../services/examAuditService';
+import {
+  downloadExamBackupJson,
+  importExamBackupPackage,
+} from '../services/examBackupService';
+import {
+  isSubmissionGraded,
+  computeExamProcessStatus,
+  buildExamBackupPackage,
+  validateExamBackupPackage,
+} from '../utils/examAnalytics';
 import {
   subscribeToClassPresence,
   subscribeToClassMessages,
@@ -53,6 +75,7 @@ import {
 } from '../services/classroomRealtimeService';
 import { StudentMonitorModal } from './StudentMonitorModal';
 import { ExamGradingModal } from './ExamGradingModal';
+import { ExamResultsAnalyticsModal } from './ExamResultsAnalyticsModal';
 import { formatStudentDisplayName, compareNamesPtBr } from '../utils/studentNameFormatter';
 import type {
   ClassItem,
@@ -68,6 +91,7 @@ import type {
   StudentLiveStateItem,
   AutoGradeDetails,
   ExamSessionItem,
+  ExamAuditLogItem,
 } from '../types';
 
 interface TeacherPanelViewProps {
@@ -196,6 +220,33 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   const [submissions, setSubmissions] = useState<SavedScriptItem[]>([]);
   const [isLoadingSubmissions, setIsLoadingSubmissions] = useState(false);
   const [viewingSubmission, setViewingSubmission] = useState<SavedScriptItem | null>(null);
+  const [examLogs, setExamLogs] = useState<ExamAuditLogItem[]>([]);
+  const [isExamLogsModalOpen, setIsExamLogsModalOpen] = useState(false);
+  const [analyticsSessionId, setAnalyticsSessionId] = useState<string | null>(null);
+  const [batchGradeSessionId, setBatchGradeSessionId] = useState<string | null>(null);
+  const [batchGradeExamId, setBatchGradeExamId] = useState<string>('');
+  const [batchGradeAnswerKeySql, setBatchGradeAnswerKeySql] = useState<string>('');
+  const [isBatchGrading, setIsBatchGrading] = useState(false);
+  const [batchGradeProgress, setBatchGradeProgress] = useState<{ done: number; total: number } | null>(
+    null
+  );
+  const [manualSubmissionModal, setManualSubmissionModal] = useState<{
+    studentUid: string;
+    examSessionId: string;
+    examSessionLabel: string;
+  } | null>(null);
+  const [manualSubTitle, setManualSubTitle] = useState('');
+  const [manualSubContent, setManualSubContent] = useState('');
+  const [isSavingManualSub, setIsSavingManualSub] = useState(false);
+  const [studentExamsModal, setStudentExamsModal] = useState<{
+    uid: string;
+    name: string;
+    email: string;
+    filter: 'in_grading' | 'graded';
+  } | null>(null);
+  const [isStandardizingNames, setIsStandardizingNames] = useState(false);
+  const [isImportingBackup, setIsImportingBackup] = useState(false);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Monitoramento em Tempo Real: Presença, Chat Completo, Alertas Anti-Trapaça e Espelho ao Vivo
   const [presenceList, setPresenceList] = useState<ClassPresenceItem[]>([]);
@@ -455,6 +506,27 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         );
         if (mode === 'exam' && sessionMeta.activeExamSessionId) {
           setSelectedAlertSessionFilter(sessionMeta.activeExamSessionId);
+          await logExamAuditEvent({
+            classId: selectedClass.id,
+            action: 'EXAM_CREATED',
+            actorUid: user.uid,
+            actorName: userProfile.displayName || user.displayName || 'Docente',
+            actorEmail: userProfile.email || user.email || '',
+            examSessionId: sessionMeta.activeExamSessionId,
+            examSessionLabel: sessionMeta.activeExamSessionLabel,
+            details: `Avaliação "${sessionMeta.activeExamSessionLabel}" iniciada na turma "${selectedClass.name}" (duração: ${sessionOptions?.examDurationMinutes || 'livre'} min).`,
+          });
+        } else if (sessionOptions?.previousExamSessionId) {
+          await logExamAuditEvent({
+            classId: selectedClass.id,
+            action: 'EXAM_ENDED',
+            actorUid: user.uid,
+            actorName: userProfile.displayName || user.displayName || 'Docente',
+            actorEmail: userProfile.email || user.email || '',
+            examSessionId: sessionOptions.previousExamSessionId,
+            examSessionLabel: selectedClass.activeExamSessionLabel || null,
+            details: `Avaliação encerrada na turma "${selectedClass.name}" (modo alterado para ${mode.toUpperCase()}).`,
+          });
         }
         loadSubmissions(selectedClass.id);
         showFeedback(
@@ -813,6 +885,9 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
       setPresenceList([]);
       setClassMessages([]);
       setExamAlerts([]);
+      setSubmissions([]);
+      setExamSessions([]);
+      setExamLogs([]);
       return;
     }
     const unsubPresence = subscribeToClassPresence(selectedClass.id, setPresenceList, user?.uid);
@@ -820,11 +895,23 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
       includeArchived: true,
     });
     const unsubAlerts = subscribeToClassExamAlerts(selectedClass.id, setExamAlerts);
+    const unsubSubs = subscribeToExamSubmissions(selectedClass.id, (list) => {
+      setSubmissions(list);
+      setIsLoadingSubmissions(false);
+    });
+    const unsubSessions = subscribeToClassExamSessions(selectedClass.id, (list) => {
+      setExamSessions(list);
+      setIsLoadingExamSessions(false);
+    });
+    const unsubLogs = subscribeToClassExamLogs(selectedClass.id, setExamLogs);
 
     return () => {
       unsubPresence();
       unsubMsgs();
       unsubAlerts();
+      unsubSubs();
+      unsubSessions();
+      unsubLogs();
     };
   }, [selectedClass?.id, user?.uid]);
 
@@ -1191,14 +1278,27 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         examSessionLabel: selectedClass.activeExamSessionLabel || null,
         submittedAt: new Date().toISOString(),
       });
-      await gradeExamSubmission(created.id, {
+      const graded = await gradeExamSubmission(created.id, {
         grade: params.grade,
         teacherFeedback: params.feedback,
         gradedBy: user.uid,
         gradePublished: true,
         autoGradeDetails: params.autoGradeDetails,
       });
+      void graded;
     }
+    await logExamAuditEvent({
+      classId: selectedClass.id,
+      action: existingSub && isSubmissionGraded(existingSub) ? 'SUBMISSION_GRADE_EDITED' : 'SUBMISSION_GRADED',
+      actorUid: user.uid,
+      actorName: userProfile?.displayName || user.displayName || 'Docente',
+      actorEmail: userProfile?.email || user.email || '',
+      studentUid: params.studentUid,
+      studentName: formatStudentDisplayName(params.studentName, params.studentEmail),
+      examSessionId: selectedClass.activeExamSessionId || null,
+      examSessionLabel: selectedClass.activeExamSessionLabel || null,
+      details: `Nota ${params.grade.toFixed(1)}/100 salva via Ver Tela para ${formatStudentDisplayName(params.studentName, params.studentEmail)}.`,
+    });
     loadSubmissions(selectedClass.id);
   };
 
@@ -1482,6 +1582,10 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
       studentGroups: StudentSubmissionGroup[];
       uniqueStudentsCount: number;
       totalSubmissionsCount: number;
+      gradedCount: number;
+      pendingGradingCount: number;
+      publishedCount: number;
+      computedStatus: ReturnType<typeof computeExamProcessStatus>;
       canDelete: boolean;
     }
 
@@ -1567,7 +1671,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
           );
           return {
             studentUid,
-            studentName: sorted[0].authorName || 'Aluno',
+            studentName: formatStudentDisplayName(sorted[0].authorName, sorted[0].authorEmail),
             studentEmail: sorted[0].authorEmail || '',
             latest: sorted[0],
             extras: sorted.slice(1),
@@ -1575,11 +1679,24 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         })
         .sort((a, b) => compareNamesPtBr(a.studentName, b.studentName));
 
+      const gradedCount = studentGroups.filter((g) => isSubmissionGraded(g.latest)).length;
+      const pendingGradingCount = Math.max(0, studentGroups.length - gradedCount);
+      const publishedCount = studentGroups.filter((g) => Boolean(g.latest.gradePublished)).length;
+      const computedStatus = computeExamProcessStatus({
+        status: proc.status,
+        uniqueStudentsCount: studentGroups.length,
+        gradedLatestCount: gradedCount,
+      });
+
       return {
         ...proc,
         studentGroups,
         uniqueStudentsCount: studentGroups.length,
         totalSubmissionsCount: proc.submissions.length,
+        gradedCount,
+        pendingGradingCount,
+        publishedCount,
+        computedStatus,
         canDelete: proc.submissions.length === 0 && !proc.isLegacy && proc.status !== 'active',
       };
     });
@@ -1591,6 +1708,334 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
     () => mergedExamProcesses.find((p) => p.id === selectedExamSessionId) || null,
     [mergedExamProcesses, selectedExamSessionId]
   );
+
+  const analyticsExamProcess = useMemo(
+    () => mergedExamProcesses.find((p) => p.id === analyticsSessionId) || null,
+    [mergedExamProcesses, analyticsSessionId]
+  );
+
+  const actorInfo = useMemo(
+    () => ({
+      uid: user?.uid || '',
+      name: userProfile?.displayName || user?.displayName || 'Docente',
+      email: userProfile?.email || user?.email || '',
+    }),
+    [user?.uid, userProfile?.displayName, user?.displayName, userProfile?.email, user?.email]
+  );
+
+  const genericNamedMembersCount = useMemo(() => {
+    const memberBad = approvedMembers.filter((m) => {
+      const clean = formatStudentDisplayName(m.studentName, m.studentEmail);
+      return clean !== (m.studentName || '').trim();
+    }).length;
+    const subBad = submissions.filter((s) => {
+      const clean = formatStudentDisplayName(s.authorName, s.authorEmail);
+      return clean !== (s.authorName || '').trim();
+    }).length;
+    return memberBad + subBad;
+  }, [approvedMembers, submissions]);
+
+  const handleClearSubmissionGrade = async (sub: SavedScriptItem) => {
+    if (!selectedClass || !user) return;
+    await clearExamSubmissionGrade(sub.id);
+    setSubmissions((prev) =>
+      prev.map((s) =>
+        s.id === sub.id
+          ? {
+              ...s,
+              grade: null,
+              teacherFeedback: null,
+              gradedAt: null,
+              gradedBy: null,
+              gradePublished: null,
+              autoGradeDetails: null,
+            }
+          : s
+      )
+    );
+    await logExamAuditEvent({
+      classId: selectedClass.id,
+      action: 'SUBMISSION_GRADE_DELETED',
+      actorUid: actorInfo.uid,
+      actorName: actorInfo.name,
+      actorEmail: actorInfo.email,
+      studentUid: sub.authorUid,
+      studentName: formatStudentDisplayName(sub.authorName, sub.authorEmail),
+      examSessionId: sub.examSessionId || null,
+      examSessionLabel: sub.examSessionLabel || null,
+      submissionId: sub.id,
+      details: `Correção/nota removida de "${formatStudentDisplayName(sub.authorName, sub.authorEmail)}" (arquivo SQL do aluno preservado integralmente).`,
+    });
+    showFeedback('success', 'Correção excluída com sucesso! A entrega voltou para "Em correção".');
+  };
+
+  const openBatchGradeModal = (procId: string) => {
+    const defaultExam = classExamMaterials[0];
+    setBatchGradeExamId(defaultExam?.id || '');
+    setBatchGradeAnswerKeySql(defaultExam?.answerKeySql || '');
+    setBatchGradeSessionId(procId);
+  };
+
+  const handleBatchGradeConfirm = async () => {
+    if (!selectedClass || !user || !batchGradeSessionId) return;
+    const proc = mergedExamProcesses.find((p) => p.id === batchGradeSessionId);
+    if (!proc) return;
+    const pendingGroups = proc.studentGroups.filter((g) => !isSubmissionGraded(g.latest));
+    if (pendingGroups.length === 0) {
+      showFeedback('error', 'Todas as entregas desta avaliação já possuem correção individual.');
+      setBatchGradeSessionId(null);
+      return;
+    }
+
+    try {
+      setIsBatchGrading(true);
+      setBatchGradeProgress({ done: 0, total: pendingGroups.length });
+      const updatedMap = new Map<string, Partial<SavedScriptItem>>();
+
+      for (let i = 0; i < pendingGroups.length; i++) {
+        const grp = pendingGroups[i];
+        const sub = grp.latest;
+        const details = autoGradeStudentSubmission({
+          studentSql: sub.content,
+          answerKeySql: batchGradeAnswerKeySql,
+          setupDatabaseScripts: classDbMaterials.map((d) => d.content),
+        });
+        await gradeExamSubmission(sub.id, {
+          grade: details.score,
+          teacherFeedback: 'Correção automática em lote (pendente de revisão/publicação).',
+          gradedBy: user.uid,
+          gradePublished: false,
+          autoGradeDetails: details,
+        });
+        updatedMap.set(sub.id, {
+          grade: details.score,
+          gradePublished: false,
+          teacherFeedback: 'Correção automática em lote (pendente de revisão/publicação).',
+          autoGradeDetails: details,
+        });
+        setBatchGradeProgress({ done: i + 1, total: pendingGroups.length });
+      }
+
+      setSubmissions((prev) =>
+        prev.map((s) => (updatedMap.has(s.id) ? { ...s, ...updatedMap.get(s.id)! } : s))
+      );
+
+      await logExamAuditEvent({
+        classId: selectedClass.id,
+        action: 'BATCH_GRADED',
+        actorUid: actorInfo.uid,
+        actorName: actorInfo.name,
+        actorEmail: actorInfo.email,
+        examSessionId: proc.id,
+        examSessionLabel: proc.label,
+        details: `Correção em lote concluída em "${proc.label}": ${pendingGroups.length} entrega(s) pendente(s) corrigida(s) em modo Rascunho (entregas já corrigidas foram mantidas).`,
+      });
+
+      setBatchGradeSessionId(null);
+      showFeedback(
+        'success',
+        `${pendingGroups.length} entrega(s) pendente(s) corrigida(s) em Rascunho! Revise em "Resultados & PDF" ou publique quando desejar.`
+      );
+    } catch (err: any) {
+      showFeedback('error', 'Erro na correção em lote: ' + (err?.message || 'Erro'));
+    } finally {
+      setIsBatchGrading(false);
+      setBatchGradeProgress(null);
+    }
+  };
+
+  const handlePublishAllGrades = async (submissionIds: string[]) => {
+    if (!selectedClass || submissionIds.length === 0) return;
+    const count = await publishExamGradesBatch(submissionIds);
+    const idSet = new Set(submissionIds);
+    setSubmissions((prev) =>
+      prev.map((s) => (idSet.has(s.id) ? { ...s, gradePublished: true } : s))
+    );
+    await logExamAuditEvent({
+      classId: selectedClass.id,
+      action: 'GRADES_PUBLISHED_BATCH',
+      actorUid: actorInfo.uid,
+      actorName: actorInfo.name,
+      actorEmail: actorInfo.email,
+      examSessionId: analyticsSessionId || selectedExamSessionId || null,
+      details: `${count} nota(s) em rascunho publicada(s) em lote para visualização dos alunos.`,
+    });
+    showFeedback('success', `${count} nota(s) publicada(s) para os alunos!`);
+  };
+
+  const handleExportExamBackup = async (proc: (typeof mergedExamProcesses)[number]) => {
+    if (!selectedClass || !user) return;
+    const matchedSession: ExamSessionItem = examSessions.find((s) => s.id === proc.id) || {
+      id: proc.id,
+      classId: selectedClass.id,
+      label: proc.label,
+      status: proc.status,
+      startedAt: proc.startedAt,
+      endedAt: proc.endedAt || null,
+      durationMinutes: proc.durationMinutes || null,
+      maxScore: proc.maxScore || 100,
+      createdBy: actorInfo.uid,
+      createdAt: proc.startedAt,
+      updatedAt: new Date().toISOString(),
+    };
+    const pkg = buildExamBackupPackage({
+      exportedBy: actorInfo,
+      classItem: selectedClass,
+      session: matchedSession,
+      examMaterials: classExamMaterials,
+      databaseMaterials: classDbMaterials,
+      submissions: proc.submissions,
+    });
+    const fileName = downloadExamBackupJson(pkg);
+    await logExamAuditEvent({
+      classId: selectedClass.id,
+      action: 'BACKUP_EXPORTED',
+      actorUid: actorInfo.uid,
+      actorName: actorInfo.name,
+      actorEmail: actorInfo.email,
+      examSessionId: proc.id,
+      examSessionLabel: proc.label,
+      details: `Backup completo exportado (${fileName}): ${proc.submissions.length} entrega(s), ${classExamMaterials.length} prova(s)/gabarito(s) e ${classDbMaterials.length} BD(s).`,
+    });
+    showFeedback('success', `Backup exportado: ${fileName}`);
+  };
+
+  const handleImportBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !selectedClass || !user) return;
+
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const validation = validateExamBackupPackage(parsed);
+      if (!validation.valid) {
+        showFeedback('error', validation.error);
+        return;
+      }
+      const pkg = validation.pkg;
+      const confirmed = window.confirm(
+        `Reimportar backup da avaliação "${pkg.session.label}" para a turma "${selectedClass.name}"?\n\n` +
+          `• Entregas no arquivo: ${pkg.submissions.length}\n` +
+          `• Materiais/gabarito: ${pkg.examMaterials.length + pkg.databaseMaterials.length}\n\n` +
+          `Segurança: entregas já existentes nesta turma NÃO serão sobrescritas.`
+      );
+      if (!confirmed) return;
+
+      setIsImportingBackup(true);
+      const result = await importExamBackupPackage(pkg, selectedClass.id, actorInfo);
+      await loadSubmissions(selectedClass.id);
+      await loadClassMaterials();
+      showFeedback(
+        'success',
+        `Backup restaurado! ${result.submissionsRestored} entrega(s) restaurada(s), ${result.submissionsSkippedExisting} já existente(s) preservada(s).`
+      );
+    } catch (err: any) {
+      showFeedback('error', 'Erro ao reimportar backup: ' + (err?.message || 'Arquivo inválido'));
+    } finally {
+      setIsImportingBackup(false);
+    }
+  };
+
+  const handleStandardizeNames = async () => {
+    if (!selectedClass || !user) return;
+    if (genericNamedMembersCount === 0) {
+      showFeedback('success', 'Todos os nomes desta turma já estão padronizados!');
+      return;
+    }
+    const ok = window.confirm(
+      `Encontrados ${genericNamedMembersCount} registro(s) com nome genérico (ex.: "Aluno(a) SQLEditor").\n\n` +
+        `Deseja padronizá-los agora a partir do e-mail?\n` +
+        `(Apenas o campo nome é atualizado; códigos SQL e notas permanecem intactos.)`
+    );
+    if (!ok) return;
+
+    try {
+      setIsStandardizingNames(true);
+      const updated = await standardizeClassStudentNames({
+        classId: selectedClass.id,
+        members: approvedMembers,
+        submissions,
+        isAdmin,
+      });
+      await loadClassMembers(selectedClass.id);
+      await logExamAuditEvent({
+        classId: selectedClass.id,
+        action: 'NAMES_STANDARDIZED',
+        actorUid: actorInfo.uid,
+        actorName: actorInfo.name,
+        actorEmail: actorInfo.email,
+        details: `Padronização de nomes executada na turma "${selectedClass.name}": ${updated} registro(s) atualizado(s) a partir do e-mail.`,
+      });
+      showFeedback('success', `${updated} nome(s) padronizado(s) com sucesso a partir do e-mail!`);
+    } catch (err: any) {
+      showFeedback('error', 'Erro ao padronizar nomes: ' + (err?.message || 'Erro'));
+    } finally {
+      setIsStandardizingNames(false);
+    }
+  };
+
+  const openManualSubmissionForStudent = (
+    proc: { id: string; label: string },
+    studentUid = ''
+  ) => {
+    setManualSubmissionModal({
+      studentUid: studentUid || approvedMembers[0]?.studentUid || '',
+      examSessionId: proc.id,
+      examSessionLabel: proc.label,
+    });
+    setManualSubTitle(classExamMaterials[0]?.title || `${proc.label}.sql`);
+    setManualSubContent('');
+  };
+
+  const handleManualSubmissionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedClass || !user || !manualSubmissionModal) return;
+    const member = approvedMembers.find((m) => m.studentUid === manualSubmissionModal.studentUid);
+    if (!member) {
+      showFeedback('error', 'Selecione um aluno matriculado na turma.');
+      return;
+    }
+    if (!manualSubContent.trim()) {
+      showFeedback('error', 'Cole o código SQL ou carregue um arquivo .sql/.txt.');
+      return;
+    }
+
+    try {
+      setIsSavingManualSub(true);
+      const studentDisplayName = formatStudentDisplayName(member.studentName, member.studentEmail);
+      const created = await createManualExamSubmission({
+        studentUid: member.studentUid,
+        studentName: studentDisplayName,
+        studentEmail: member.studentEmail,
+        classId: selectedClass.id,
+        examTitle: manualSubTitle.trim() || manualSubmissionModal.examSessionLabel,
+        content: manualSubContent,
+        examSessionId: manualSubmissionModal.examSessionId,
+        examSessionLabel: manualSubmissionModal.examSessionLabel,
+        insertedByName: actorInfo.name,
+      });
+      await logExamAuditEvent({
+        classId: selectedClass.id,
+        action: 'SUBMISSION_MANUAL_CREATED',
+        actorUid: actorInfo.uid,
+        actorName: actorInfo.name,
+        actorEmail: actorInfo.email,
+        studentUid: member.studentUid,
+        studentName: studentDisplayName,
+        examSessionId: manualSubmissionModal.examSessionId,
+        examSessionLabel: manualSubmissionModal.examSessionLabel,
+        submissionId: created.id,
+        details: `Entrega inserida manualmente pelo docente para ${studentDisplayName} na avaliação "${manualSubmissionModal.examSessionLabel}" (${created.title}).`,
+      });
+      setManualSubmissionModal(null);
+      showFeedback('success', `Entrega inserida para ${studentDisplayName}!`);
+    } catch (err: any) {
+      showFeedback('error', 'Erro ao inserir entrega manual: ' + (err?.message || 'Erro'));
+    } finally {
+      setIsSavingManualSub(false);
+    }
+  };
 
   // Sincroniza filtro da aba Alertas para focar na avaliação atual ao iniciar uma nova prova
   useEffect(() => {
@@ -2619,6 +3064,13 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                 {/* PAINEL EXPANSÍVEL: PROCESSOS DE AVALIAÇÃO & ENTREGAS */}
                 {activeResourcePanel === 'submissions' && (
                   <div className="pt-3 border-t border-[var(--border-color)] space-y-3 animate-in fade-in duration-150">
+                    <input
+                      ref={backupFileInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      onChange={handleImportBackupFile}
+                      className="hidden"
+                    />
                     {!activeSelectedExamProcess ? (
                       <>
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2631,9 +3083,31 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                 Avaliações Criadas na Turma ({mergedExamProcesses.length})
                               </h4>
                               <p className="text-[10px] text-[var(--text-muted)]">
-                                Selecione uma avaliação para corrigir as entregas por aluno • Pontuação máxima padrão: <strong className="text-purple-300">100 pts</strong> (peso igual por questão)
+                                Atualização em tempo real • Pontuação máxima padrão: <strong className="text-purple-300">100 pts</strong> (peso igual por questão)
                               </p>
                             </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setIsExamLogsModalOpen(true)}
+                              className="px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer flex items-center gap-1.5"
+                            >
+                              <span className="material-symbols-outlined text-[15px]">history</span>
+                              <span>Logs ({examLogs.length})</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={isImportingBackup}
+                              onClick={() => backupFileInputRef.current?.click()}
+                              className="px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 text-xs font-bold cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                              title="Reimportar arquivo JSON de backup completo da avaliação"
+                            >
+                              <span className="material-symbols-outlined text-[15px]">upload_file</span>
+                              <span>{isImportingBackup ? 'Importando...' : 'Reimportar Backup'}</span>
+                            </button>
                           </div>
                         </div>
 
@@ -2655,28 +3129,32 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                             </p>
                           </div>
                         ) : (
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          <div className="flex flex-col gap-3 w-full">
                             {mergedExamProcesses.map((proc) => {
                               const isEditingThis = editingSessionId === proc.id;
+                              const progressPct =
+                                proc.uniqueStudentsCount > 0
+                                  ? Math.round((proc.gradedCount / proc.uniqueStudentsCount) * 100)
+                                  : 0;
                               return (
                                 <div
                                   key={proc.id}
-                                  className={`p-4 rounded-2xl border transition-all flex flex-col justify-between gap-3 ${
+                                  className={`w-full p-4 rounded-2xl border transition-all flex flex-col gap-3 ${
                                     proc.status === 'active'
                                       ? 'bg-purple-950/25 border-purple-500/50 shadow-lg'
                                       : 'bg-[var(--bg-surface)] border-[var(--border-color)] hover:border-purple-500/40'
                                   }`}
                                 >
-                                  <div className="space-y-2">
-                                    <div className="flex items-start justify-between gap-2">
+                                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                                    <div className="space-y-1.5 min-w-0 flex-1">
                                       {isEditingThis ? (
-                                        <div className="flex items-center gap-1.5 flex-1">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
                                           <input
                                             type="text"
                                             maxLength={120}
                                             value={editingSessionLabel}
                                             onChange={(e) => setEditingSessionLabel(e.target.value)}
-                                            className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--bg-primary)] border border-purple-400 text-xs font-bold text-[var(--text-primary)] focus:outline-none"
+                                            className="flex-1 min-w-[200px] px-2.5 py-1 rounded-lg bg-[var(--bg-primary)] border border-purple-400 text-xs font-bold text-[var(--text-primary)] focus:outline-none"
                                             placeholder="Tag da avaliação..."
                                           />
                                           <button
@@ -2709,6 +3187,16 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                       : null
                                                   );
                                                 }
+                                                await logExamAuditEvent({
+                                                  classId: selectedClass.id,
+                                                  action: 'EXAM_RENAMED',
+                                                  actorUid: actorInfo.uid,
+                                                  actorName: actorInfo.name,
+                                                  actorEmail: actorInfo.email,
+                                                  examSessionId: proc.id,
+                                                  examSessionLabel: editingSessionLabel.trim(),
+                                                  details: `Avaliação renomeada de "${proc.label}" para "${editingSessionLabel.trim()}".`,
+                                                });
                                                 setEditingSessionId(null);
                                                 showFeedback('success', 'Tag da avaliação atualizada!');
                                               } catch (err: any) {
@@ -2720,57 +3208,82 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                 setIsSavingSessionLabel(false);
                                               }
                                             }}
-                                            className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
+                                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
                                           >
                                             Salvar
                                           </button>
                                           <button
                                             type="button"
                                             onClick={() => setEditingSessionId(null)}
-                                            className="px-2 py-1 rounded-lg bg-[var(--bg-primary)] text-[var(--text-muted)] text-[11px] cursor-pointer"
+                                            className="px-2.5 py-1 rounded-lg bg-[var(--bg-primary)] text-[var(--text-muted)] text-[11px] cursor-pointer"
                                           >
                                             Cancelar
                                           </button>
                                         </div>
                                       ) : (
-                                        <div className="min-w-0 flex-1">
-                                          <div className="flex items-center gap-1.5 flex-wrap">
-                                            <span className="font-bold text-sm text-[var(--text-primary)] truncate">
-                                              {proc.label}
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                          <span className="font-bold text-sm text-[var(--text-primary)]">
+                                            {proc.label}
+                                          </span>
+                                          <span
+                                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                              proc.status === 'active'
+                                                ? 'bg-purple-600 text-white animate-pulse'
+                                                : 'bg-zinc-500/15 text-[var(--text-muted)]'
+                                            }`}
+                                          >
+                                            {proc.status === 'active' ? 'Em andamento' : 'Encerrada'}
+                                          </span>
+                                          {proc.computedStatus === 'in_grading' && (
+                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/35">
+                                              Em correção ({proc.pendingGradingCount} pendente(s))
                                             </span>
-                                            <span
-                                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                                proc.status === 'active'
-                                                  ? 'bg-purple-600 text-white animate-pulse'
-                                                  : 'bg-zinc-500/15 text-[var(--text-muted)]'
-                                              }`}
-                                            >
-                                              {proc.status === 'active' ? 'Em andamento' : 'Encerrada'}
+                                          )}
+                                          {proc.computedStatus === 'graded' && (
+                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/35">
+                                              Corrigida ✓
                                             </span>
-                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                                              Máx: {proc.maxScore} pts
-                                            </span>
-                                          </div>
-                                          <p className="text-[11px] text-[var(--text-muted)] mt-1 font-mono">
-                                            Início: {new Date(proc.startedAt).toLocaleString('pt-BR')}
-                                            {proc.durationMinutes ? ` • Duração: ${proc.durationMinutes} min` : ''}
-                                          </p>
+                                          )}
+                                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                            Máx: {proc.maxScore} pts
+                                          </span>
                                         </div>
                                       )}
+                                      <p className="text-[11px] text-[var(--text-muted)] font-mono">
+                                        Início: {new Date(proc.startedAt).toLocaleString('pt-BR')}
+                                        {proc.durationMinutes ? ` • Duração: ${proc.durationMinutes} min` : ''}
+                                      </p>
                                     </div>
 
-                                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
-                                      <span className="px-2 py-0.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-color)] font-semibold">
+                                    {/* Métricas em horizontal bem distribuídas */}
+                                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)] shrink-0">
+                                      <span className="px-2.5 py-1 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] font-semibold">
                                         👥 {proc.uniqueStudentsCount} aluno(s) entregaram
                                       </span>
-                                      <span className="px-2 py-0.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-color)] font-semibold">
+                                      <span className="px-2.5 py-1 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] font-semibold">
                                         📄 {proc.totalSubmissionsCount} envio(s) totais
+                                      </span>
+                                      <span className="px-2.5 py-1 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] font-semibold">
+                                        ✅ {proc.gradedCount}/{proc.uniqueStudentsCount} corrigida(s)
                                       </span>
                                     </div>
                                   </div>
 
+                                  {proc.uniqueStudentsCount > 0 && (
+                                    <div className="w-full h-1.5 rounded-full bg-[var(--bg-primary)] overflow-hidden">
+                                      <div
+                                        className={`h-full transition-all duration-300 ${
+                                          proc.computedStatus === 'graded'
+                                            ? 'bg-emerald-500'
+                                            : 'bg-amber-400'
+                                        }`}
+                                        style={{ width: `${progressPct}%` }}
+                                      />
+                                    </div>
+                                  )}
+
                                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-color)]/60">
-                                    <div className="flex items-center gap-1.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
                                       {!proc.isLegacy && !isEditingThis && (
                                         <button
                                           type="button"
@@ -2786,12 +3299,22 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                         </button>
                                       )}
 
+                                      <button
+                                        type="button"
+                                        onClick={() => handleExportExamBackup(proc)}
+                                        className="px-2.5 py-1 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/30 text-sky-300 text-[11px] font-semibold cursor-pointer flex items-center gap-1"
+                                        title="Exportar backup completo (.json) com avaliação, gabarito, BDs e entregas"
+                                      >
+                                        <span className="material-symbols-outlined text-[13px]">download</span>
+                                        <span>Backup</span>
+                                      </button>
+
                                       {!proc.isLegacy && (
                                         <button
                                           type="button"
                                           disabled={!proc.canDelete}
                                           onClick={async () => {
-                                            if (!proc.canDelete) return;
+                                            if (!proc.canDelete || !selectedClass) return;
                                             const confirmDel = window.confirm(
                                               `Deseja realmente EXCLUIR o processo de avaliação "${proc.label}"?\n\nComo nenhum aluno realizou entregas ainda, o registro será removido.`
                                             );
@@ -2799,6 +3322,16 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                             try {
                                               await deleteExamSession(proc.id);
                                               setExamSessions((prev) => prev.filter((s) => s.id !== proc.id));
+                                              await logExamAuditEvent({
+                                                classId: selectedClass.id,
+                                                action: 'EXAM_DELETED',
+                                                actorUid: actorInfo.uid,
+                                                actorName: actorInfo.name,
+                                                actorEmail: actorInfo.email,
+                                                examSessionId: proc.id,
+                                                examSessionLabel: proc.label,
+                                                details: `Processo de avaliação "${proc.label}" excluído (sem entregas vinculadas).`,
+                                              });
                                               showFeedback('success', `Avaliação "${proc.label}" excluída.`);
                                             } catch (err: any) {
                                               showFeedback(
@@ -2822,14 +3355,25 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                       )}
                                     </div>
 
-                                    <button
-                                      type="button"
-                                      onClick={() => setSelectedExamSessionId(proc.id)}
-                                      className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-[11px] cursor-pointer shadow flex items-center gap-1.5"
-                                    >
-                                      <span className="material-symbols-outlined text-[14px]">folder_open</span>
-                                      <span>Entregas ({proc.uniqueStudentsCount})</span>
-                                    </button>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => setAnalyticsSessionId(proc.id)}
+                                        className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/35 font-bold text-[11px] cursor-pointer flex items-center gap-1.5 transition-colors"
+                                      >
+                                        <span className="material-symbols-outlined text-[14px]">analytics</span>
+                                        <span>Resultados, Gráficos &amp; PDF</span>
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedExamSessionId(proc.id)}
+                                        className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-[11px] cursor-pointer shadow flex items-center gap-1.5"
+                                      >
+                                        <span className="material-symbols-outlined text-[14px]">folder_open</span>
+                                        <span>Entregas ({proc.uniqueStudentsCount})</span>
+                                      </button>
+                                    </div>
                                   </div>
                                 </div>
                               );
@@ -2851,45 +3395,126 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                               <span>Voltar para Avaliações</span>
                             </button>
                             <div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <h4 className="text-xs font-bold text-[var(--text-primary)]">
                                   {activeSelectedExamProcess.label}
                                 </h4>
+                                {activeSelectedExamProcess.computedStatus === 'in_grading' && (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/35">
+                                    Em correção
+                                  </span>
+                                )}
+                                {activeSelectedExamProcess.computedStatus === 'graded' && (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/35">
+                                    Corrigida ✓
+                                  </span>
+                                )}
                                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
                                   Máx: 100 pts
                                 </span>
                               </div>
                               <p className="text-[10px] text-[var(--text-muted)]">
                                 {activeSelectedExamProcess.uniqueStudentsCount} aluno(s) •{' '}
-                                {activeSelectedExamProcess.totalSubmissionsCount} entrega(s) totais (exibindo a mais recente por aluno)
+                                {activeSelectedExamProcess.totalSubmissionsCount} entrega(s) totais •{' '}
+                                {activeSelectedExamProcess.gradedCount}/{activeSelectedExamProcess.uniqueStudentsCount} corrigida(s)
                               </p>
                             </div>
                           </div>
 
-                          {activeSelectedExamProcess.totalSubmissionsCount > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {activeSelectedExamProcess.pendingGradingCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => openBatchGradeModal(activeSelectedExamProcess.id)}
+                                className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 to-emerald-600 hover:opacity-95 text-white text-[11px] font-bold cursor-pointer shadow flex items-center gap-1.5"
+                              >
+                                <span className="material-symbols-outlined text-[14px]">auto_fix_high</span>
+                                <span>
+                                  Corrigir Todas ({activeSelectedExamProcess.pendingGradingCount} pendente(s))
+                                </span>
+                              </button>
+                            )}
+
+                            {(() => {
+                              const draftIds = activeSelectedExamProcess.studentGroups
+                                .filter((g) => isSubmissionGraded(g.latest) && !g.latest.gradePublished)
+                                .map((g) => g.latest.id);
+                              if (draftIds.length === 0) return null;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => handlePublishAllGrades(draftIds)}
+                                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer shadow flex items-center gap-1.5"
+                                >
+                                  <span className="material-symbols-outlined text-[14px]">publish</span>
+                                  <span>Publicar Todas ({draftIds.length})</span>
+                                </button>
+                              );
+                            })()}
+
                             <button
                               type="button"
-                              onClick={async () => {
-                                const confirmDeleteAll = window.confirm(
-                                  `ATENÇÃO: Deseja realmente EXCLUIR TODAS as ${activeSelectedExamProcess.totalSubmissionsCount} entregas da avaliação "${activeSelectedExamProcess.label}"?\n\nEsta ação apagará permanentemente as respostas e notas dos alunos.`
-                                );
-                                if (!confirmDeleteAll) return;
-                                try {
-                                  const subIds = activeSelectedExamProcess.submissions.map((s) => s.id);
-                                  await deleteScriptsBatch(subIds);
-                                  setSubmissions((prev) => prev.filter((s) => !subIds.includes(s.id)));
-                                  showFeedback('success', `Todas as ${subIds.length} entregas desta avaliação foram excluídas.`);
-                                } catch (err: any) {
-                                  showFeedback('error', 'Erro ao excluir entregas: ' + (err?.message || 'Erro'));
-                                }
-                              }}
-                              className="px-3 py-1 rounded-xl bg-rose-600/15 border border-rose-500/30 text-rose-400 hover:bg-rose-600 hover:text-white text-[11px] font-bold cursor-pointer transition-colors flex items-center gap-1.5"
-                              title="Excluir todas as entregas desta avaliação"
+                              onClick={() => setAnalyticsSessionId(activeSelectedExamProcess.id)}
+                              className="px-3 py-1.5 rounded-xl bg-emerald-600/15 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/35 text-[11px] font-bold cursor-pointer flex items-center gap-1.5 transition-colors"
                             >
-                              <span className="material-symbols-outlined text-[14px]">delete_sweep</span>
-                              <span>Limpar Entregas desta Prova</span>
+                              <span className="material-symbols-outlined text-[14px]">analytics</span>
+                              <span>Resultados &amp; PDF</span>
                             </button>
-                          )}
+
+                            <button
+                              type="button"
+                              onClick={() => openManualSubmissionForStudent(activeSelectedExamProcess)}
+                              className="px-3 py-1.5 rounded-xl bg-[#0288D1]/15 hover:bg-[#0288D1] text-[#29B6F6] hover:text-white border border-[#0288D1]/35 text-[11px] font-bold cursor-pointer flex items-center gap-1.5 transition-colors"
+                            >
+                              <span className="material-symbols-outlined text-[14px]">note_add</span>
+                              <span>Inserir Entrega</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleExportExamBackup(activeSelectedExamProcess)}
+                              className="px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 text-[11px] font-bold cursor-pointer flex items-center gap-1.5"
+                            >
+                              <span className="material-symbols-outlined text-[14px]">download</span>
+                              <span>Backup</span>
+                            </button>
+
+                            {activeSelectedExamProcess.totalSubmissionsCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!selectedClass) return;
+                                  const confirmDeleteAll = window.confirm(
+                                    `ATENÇÃO: Deseja realmente EXCLUIR TODAS as ${activeSelectedExamProcess.totalSubmissionsCount} entregas da avaliação "${activeSelectedExamProcess.label}"?\n\nEsta ação apagará permanentemente as respostas e notas dos alunos.`
+                                  );
+                                  if (!confirmDeleteAll) return;
+                                  try {
+                                    const subIds = activeSelectedExamProcess.submissions.map((s) => s.id);
+                                    await deleteScriptsBatch(subIds);
+                                    setSubmissions((prev) => prev.filter((s) => !subIds.includes(s.id)));
+                                    await logExamAuditEvent({
+                                      classId: selectedClass.id,
+                                      action: 'SUBMISSION_DELETED',
+                                      actorUid: actorInfo.uid,
+                                      actorName: actorInfo.name,
+                                      actorEmail: actorInfo.email,
+                                      examSessionId: activeSelectedExamProcess.id,
+                                      examSessionLabel: activeSelectedExamProcess.label,
+                                      details: `Limpeza em lote: ${subIds.length} entrega(s) excluída(s) da avaliação "${activeSelectedExamProcess.label}".`,
+                                    });
+                                    showFeedback('success', `Todas as ${subIds.length} entregas desta avaliação foram excluídas.`);
+                                  } catch (err: any) {
+                                    showFeedback('error', 'Erro ao excluir entregas: ' + (err?.message || 'Erro'));
+                                  }
+                                }}
+                                className="px-3 py-1.5 rounded-xl bg-rose-600/15 border border-rose-500/30 text-rose-400 hover:bg-rose-600 hover:text-white text-[11px] font-bold cursor-pointer transition-colors flex items-center gap-1.5"
+                                title="Excluir todas as entregas desta avaliação"
+                              >
+                                <span className="material-symbols-outlined text-[14px]">delete_sweep</span>
+                                <span>Limpar Entregas</span>
+                              </button>
+                            )}
+                          </div>
                         </div>
 
                         {activeSelectedExamProcess.studentGroups.length === 0 ? (
@@ -2914,12 +3539,15 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                               <tbody className="divide-y divide-[var(--border-color)]">
                                 {activeSelectedExamProcess.studentGroups.map((grp) => {
                                   const sub = grp.latest;
+                                  const graded = isSubmissionGraded(sub);
                                   const isExpanded = Boolean(expandedExtraSubmissionsByStudent[grp.studentUid]);
                                   return (
                                     <React.Fragment key={grp.studentUid}>
                                       <tr className="hover:bg-[var(--bg-hover)] transition-colors">
                                         <td className="px-4 py-3">
-                                          <div className="font-semibold text-[var(--text-primary)]">{grp.studentName}</div>
+                                          <div className="font-semibold text-[var(--text-primary)]">
+                                            {formatStudentDisplayName(sub.authorName, sub.authorEmail)}
+                                          </div>
                                           <div className="font-mono text-[10px] text-[var(--text-muted)]">{grp.studentEmail}</div>
                                         </td>
                                         <td className="px-4 py-3">
@@ -2934,7 +3562,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                           {new Date(sub.submittedAt || sub.createdAt).toLocaleString('pt-BR')}
                                         </td>
                                         <td className="px-4 py-3">
-                                          {sub.grade !== undefined ? (
+                                          {graded ? (
                                             <span
                                               className={`px-2 py-0.5 rounded-lg text-[11px] font-black border ${
                                                 sub.gradePublished
@@ -2947,7 +3575,9 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                               {Number(sub.grade).toFixed(1)} / 100 {sub.gradePublished ? '✓' : '(rascunho)'}
                                             </span>
                                           ) : (
-                                            <span className="text-[11px] text-[var(--text-muted)]">Pendente</span>
+                                            <span className="px-2 py-0.5 rounded-lg text-[10.5px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                              Em correção
+                                            </span>
                                           )}
                                         </td>
                                         <td className="px-4 py-3 text-right">
@@ -2972,21 +3602,63 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                             <button
                                               type="button"
                                               onClick={() => setViewingSubmission(sub)}
-                                              className="px-3 py-1 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-[11px] cursor-pointer shadow flex items-center gap-1.5"
+                                              className={`px-3 py-1 rounded-xl text-white font-bold text-[11px] cursor-pointer shadow flex items-center gap-1.5 ${
+                                                graded
+                                                  ? 'bg-sky-600 hover:bg-sky-500'
+                                                  : 'bg-purple-600 hover:bg-purple-500'
+                                              }`}
                                             >
-                                              <span className="material-symbols-outlined text-[14px]">grading</span>
-                                              <span>Corrigir</span>
+                                              <span className="material-symbols-outlined text-[14px]">
+                                                {graded ? 'edit_note' : 'grading'}
+                                              </span>
+                                              <span>{graded ? 'Editar Correção' : 'Corrigir'}</span>
                                             </button>
+                                            {graded && (
+                                              <button
+                                                type="button"
+                                                onClick={async () => {
+                                                  const ok = window.confirm(
+                                                    `Excluir apenas a correção/nota de "${formatStudentDisplayName(sub.authorName, sub.authorEmail)}"?\n\nO arquivo SQL entregue pelo aluno será mantido.`
+                                                  );
+                                                  if (!ok) return;
+                                                  try {
+                                                    await handleClearSubmissionGrade(sub);
+                                                  } catch (err: any) {
+                                                    showFeedback('error', 'Erro ao excluir correção: ' + (err?.message || 'Erro'));
+                                                  }
+                                                }}
+                                                title="Excluir apenas a correção (mantém a entrega SQL do aluno)"
+                                                className="px-2 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[11px] font-semibold cursor-pointer flex items-center gap-1 transition-colors"
+                                              >
+                                                <span className="material-symbols-outlined text-[14px]">ink_eraser</span>
+                                                <span>Excluir Correção</span>
+                                              </button>
+                                            )}
                                             <button
                                               type="button"
                                               onClick={async () => {
+                                                if (!selectedClass) return;
+                                                const displayName = formatStudentDisplayName(sub.authorName, sub.authorEmail);
                                                 const confirmDelete = window.confirm(
-                                                  `Excluir esta entrega do aluno "${sub.authorName}" (${sub.title})?`
+                                                  `Excluir esta entrega do aluno "${displayName}" (${sub.title})?`
                                                 );
                                                 if (!confirmDelete) return;
                                                 try {
                                                   await deleteScript(sub.id);
                                                   setSubmissions((prev) => prev.filter((s) => s.id !== sub.id));
+                                                  await logExamAuditEvent({
+                                                    classId: selectedClass.id,
+                                                    action: 'SUBMISSION_DELETED',
+                                                    actorUid: actorInfo.uid,
+                                                    actorName: actorInfo.name,
+                                                    actorEmail: actorInfo.email,
+                                                    studentUid: sub.authorUid,
+                                                    studentName: displayName,
+                                                    examSessionId: sub.examSessionId || null,
+                                                    examSessionLabel: sub.examSessionLabel || null,
+                                                    submissionId: sub.id,
+                                                    details: `Entrega "${sub.title}" (v${sub.submissionVersion || 1}) excluída para ${displayName}.`,
+                                                  });
                                                   showFeedback('success', 'Entrega excluída com sucesso.');
                                                 } catch (err: any) {
                                                   showFeedback('error', 'Erro ao excluir: ' + (err?.message || 'Erro'));
@@ -3003,70 +3675,104 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
 
                                       {/* Entregas adicionais anteriores desse mesmo aluno */}
                                       {isExpanded &&
-                                        grp.extras.map((extraSub) => (
-                                          <tr
-                                            key={extraSub.id}
-                                            className="bg-[var(--bg-primary)]/60 hover:bg-[var(--bg-hover)] transition-colors"
-                                          >
-                                            <td className="px-4 py-2.5 pl-8 text-[var(--text-muted)] text-[11px]">
-                                              ↳ Envio anterior
-                                            </td>
-                                            <td className="px-4 py-2.5">
-                                              <div className="flex items-center gap-1.5">
-                                                <span className="text-[var(--text-secondary)] text-[11px]">
-                                                  {extraSub.title}
-                                                </span>
-                                                <span className="px-1.5 py-0.2 rounded bg-zinc-500/15 text-[var(--text-muted)] text-[10px] font-mono">
-                                                  v{extraSub.submissionVersion || 1}
-                                                </span>
-                                              </div>
-                                            </td>
-                                            <td className="px-4 py-2.5 text-[var(--text-muted)] font-mono text-[10.5px]">
-                                              {new Date(extraSub.submittedAt || extraSub.createdAt).toLocaleString('pt-BR')}
-                                            </td>
-                                            <td className="px-4 py-2.5">
-                                              {extraSub.grade !== undefined ? (
-                                                <span className="px-2 py-0.5 rounded-lg text-[10.5px] font-bold bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-secondary)]">
-                                                  {Number(extraSub.grade).toFixed(1)} / 100
-                                                </span>
-                                              ) : (
-                                                <span className="text-[10.5px] text-[var(--text-muted)]">—</span>
-                                              )}
-                                            </td>
-                                            <td className="px-4 py-2.5 text-right">
-                                              <div className="flex items-center justify-end gap-1.5">
-                                                <button
-                                                  type="button"
-                                                  onClick={() => setViewingSubmission(extraSub)}
-                                                  className="px-2.5 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600 text-purple-300 hover:text-white border border-purple-500/30 font-bold text-[10.5px] cursor-pointer flex items-center gap-1 transition-colors"
-                                                >
-                                                  <span className="material-symbols-outlined text-[13px]">grading</span>
-                                                  <span>Corrigir</span>
-                                                </button>
-                                                <button
-                                                  type="button"
-                                                  onClick={async () => {
-                                                    const confirmDelete = window.confirm(
-                                                      `Excluir esta entrega anterior (v${extraSub.submissionVersion || 1}) de "${extraSub.authorName}"?`
-                                                    );
-                                                    if (!confirmDelete) return;
-                                                    try {
-                                                      await deleteScript(extraSub.id);
-                                                      setSubmissions((prev) => prev.filter((s) => s.id !== extraSub.id));
-                                                      showFeedback('success', 'Entrega adicional excluída com sucesso.');
-                                                    } catch (err: any) {
-                                                      showFeedback('error', 'Erro ao excluir: ' + (err?.message || 'Erro'));
-                                                    }
-                                                  }}
-                                                  title="Excluir entrega anterior"
-                                                  className="p-1 rounded-lg text-[var(--text-muted)] hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer transition-colors"
-                                                >
-                                                  <span className="material-symbols-outlined text-[15px]">delete</span>
-                                                </button>
-                                              </div>
-                                            </td>
-                                          </tr>
-                                        ))}
+                                        grp.extras.map((extraSub) => {
+                                          const extraGraded = isSubmissionGraded(extraSub);
+                                          return (
+                                            <tr
+                                              key={extraSub.id}
+                                              className="bg-[var(--bg-primary)]/60 hover:bg-[var(--bg-hover)] transition-colors"
+                                            >
+                                              <td className="px-4 py-2.5 pl-8 text-[var(--text-muted)] text-[11px]">
+                                                ↳ Envio anterior
+                                              </td>
+                                              <td className="px-4 py-2.5">
+                                                <div className="flex items-center gap-1.5">
+                                                  <span className="text-[var(--text-secondary)] text-[11px]">
+                                                    {extraSub.title}
+                                                  </span>
+                                                  <span className="px-1.5 py-0.2 rounded bg-zinc-500/15 text-[var(--text-muted)] text-[10px] font-mono">
+                                                    v{extraSub.submissionVersion || 1}
+                                                  </span>
+                                                </div>
+                                              </td>
+                                              <td className="px-4 py-2.5 text-[var(--text-muted)] font-mono text-[10.5px]">
+                                                {new Date(extraSub.submittedAt || extraSub.createdAt).toLocaleString('pt-BR')}
+                                              </td>
+                                              <td className="px-4 py-2.5">
+                                                {extraGraded ? (
+                                                  <span className="px-2 py-0.5 rounded-lg text-[10.5px] font-bold bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-secondary)]">
+                                                    {Number(extraSub.grade).toFixed(1)} / 100
+                                                  </span>
+                                                ) : (
+                                                  <span className="text-[10.5px] text-amber-300 font-semibold">Em correção</span>
+                                                )}
+                                              </td>
+                                              <td className="px-4 py-2.5 text-right">
+                                                <div className="flex items-center justify-end gap-1.5">
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setViewingSubmission(extraSub)}
+                                                    className="px-2.5 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600 text-purple-300 hover:text-white border border-purple-500/30 font-bold text-[10.5px] cursor-pointer flex items-center gap-1 transition-colors"
+                                                  >
+                                                    <span className="material-symbols-outlined text-[13px]">
+                                                      {extraGraded ? 'edit_note' : 'grading'}
+                                                    </span>
+                                                    <span>{extraGraded ? 'Editar Correção' : 'Corrigir'}</span>
+                                                  </button>
+                                                  {extraGraded && (
+                                                    <button
+                                                      type="button"
+                                                      onClick={async () => {
+                                                        const ok = window.confirm('Excluir apenas a correção deste envio anterior?');
+                                                        if (!ok) return;
+                                                        await handleClearSubmissionGrade(extraSub);
+                                                      }}
+                                                      title="Excluir apenas a correção"
+                                                      className="p-1 rounded-lg text-amber-300 hover:bg-amber-500/15 cursor-pointer transition-colors"
+                                                    >
+                                                      <span className="material-symbols-outlined text-[14px]">ink_eraser</span>
+                                                    </button>
+                                                  )}
+                                                  <button
+                                                    type="button"
+                                                    onClick={async () => {
+                                                      if (!selectedClass) return;
+                                                      const displayName = formatStudentDisplayName(extraSub.authorName, extraSub.authorEmail);
+                                                      const confirmDelete = window.confirm(
+                                                        `Excluir esta entrega anterior (v${extraSub.submissionVersion || 1}) de "${displayName}"?`
+                                                      );
+                                                      if (!confirmDelete) return;
+                                                      try {
+                                                        await deleteScript(extraSub.id);
+                                                        setSubmissions((prev) => prev.filter((s) => s.id !== extraSub.id));
+                                                        await logExamAuditEvent({
+                                                          classId: selectedClass.id,
+                                                          action: 'SUBMISSION_DELETED',
+                                                          actorUid: actorInfo.uid,
+                                                          actorName: actorInfo.name,
+                                                          actorEmail: actorInfo.email,
+                                                          studentUid: extraSub.authorUid,
+                                                          studentName: displayName,
+                                                          examSessionId: extraSub.examSessionId || null,
+                                                          examSessionLabel: extraSub.examSessionLabel || null,
+                                                          submissionId: extraSub.id,
+                                                          details: `Entrega anterior (v${extraSub.submissionVersion || 1}) excluída para ${displayName}.`,
+                                                        });
+                                                        showFeedback('success', 'Entrega adicional excluída com sucesso.');
+                                                      } catch (err: any) {
+                                                        showFeedback('error', 'Erro ao excluir: ' + (err?.message || 'Erro'));
+                                                      }
+                                                    }}
+                                                    title="Excluir entrega anterior"
+                                                    className="p-1 rounded-lg text-[var(--text-muted)] hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer transition-colors"
+                                                  >
+                                                    <span className="material-symbols-outlined text-[15px]">delete</span>
+                                                  </button>
+                                                </div>
+                                              </td>
+                                            </tr>
+                                          );
+                                        })}
                                     </React.Fragment>
                                   );
                                 })}
@@ -3074,6 +3780,61 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                             </table>
                           </div>
                         )}
+
+                        {/* Alunos matriculados sem entrega nesta avaliação */}
+                        {(() => {
+                          const deliveredUids = new Set(
+                            activeSelectedExamProcess.studentGroups.map((g) => g.studentUid)
+                          );
+                          const missingStudents = approvedMembers.filter(
+                            (m) => !deliveredUids.has(m.studentUid)
+                          );
+                          if (missingStudents.length === 0) return null;
+                          return (
+                            <div className="p-3.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-color)] space-y-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                                  <span className="material-symbols-outlined text-[16px]">person_off</span>
+                                  <span>
+                                    Alunos sem entrega registrada ({missingStudents.length})
+                                  </span>
+                                </span>
+                                <span className="text-[10.5px] text-[var(--text-muted)]">
+                                  Você pode inserir manualmente o arquivo .sql/.txt recebido fora do sistema
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                {missingStudents.map((m) => (
+                                  <div
+                                    key={m.studentUid}
+                                    className="px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] flex items-center justify-between gap-2 text-xs"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="font-semibold text-[var(--text-primary)] truncate">
+                                        {getMemberDisplayName(m)}
+                                      </div>
+                                      <div className="font-mono text-[10px] text-[var(--text-muted)] truncate">
+                                        {m.studentEmail}
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openManualSubmissionForStudent(
+                                          activeSelectedExamProcess,
+                                          m.studentUid
+                                        )
+                                      }
+                                      className="px-2.5 py-1 rounded-lg bg-[#0288D1]/15 hover:bg-[#0288D1] text-[#29B6F6] hover:text-white border border-[#0288D1]/35 text-[10.5px] font-bold cursor-pointer shrink-0 transition-colors"
+                                    >
+                                      + Inserir
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </>
                     )}
                   </div>
@@ -3557,6 +4318,25 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
               {/* 1. ABA DE MATRICULADOS */}
               {activeStudentTab === 'members' && (
                 <div className="space-y-3">
+                  {!isLoadingMembers && approvedMembers.length > 0 && genericNamedMembersCount > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">
+                      <span className="text-amber-200 font-medium flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[16px]">badge</span>
+                        <span>
+                          Detectado(s) <strong>{genericNamedMembersCount}</strong> registro(s) com nome genérico (ex.: "Aluno(a) SQLEditor").
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isStandardizingNames}
+                        onClick={handleStandardizeNames}
+                        className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                      >
+                        {isStandardizingNames ? 'Padronizando...' : 'Padronizar Nomes pelo E-mail'}
+                      </button>
+                    </div>
+                  )}
+
                   {isLoadingMembers ? (
                     <div className="p-8 text-center text-xs text-[var(--text-secondary)] space-y-2">
                       <span className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin inline-block" />
@@ -3602,6 +4382,23 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                             const studentAlertBadgeCount = activeExamSessionInfo.isExamActive
                               ? studentSessionAlerts.length
                               : studentAllAlerts.length;
+
+                            const studentLatestGroups = mergedExamProcesses
+                              .map((p) => {
+                                const grp = p.studentGroups.find((g) => g.studentUid === member.studentUid);
+                                return grp ? { proc: p, sub: grp.latest } : null;
+                              })
+                              .filter(Boolean) as Array<{
+                                proc: (typeof mergedExamProcesses)[number];
+                                sub: SavedScriptItem;
+                              }>;
+                            const inGradingEntries = studentLatestGroups.filter(
+                              (e) => !isSubmissionGraded(e.sub)
+                            );
+                            const gradedEntries = studentLatestGroups.filter((e) =>
+                              isSubmissionGraded(e.sub)
+                            );
+
                             return (
                               <tr key={member.id} className="hover:bg-[var(--bg-hover)] transition-colors">
                                 <td className="px-4 py-3 font-semibold text-[var(--text-primary)]">
@@ -3642,7 +4439,63 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                     : '---'}
                                 </td>
                                 <td className="px-4 py-3 text-right">
-                                  <div className="flex items-center justify-end gap-1.5">
+                                  <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (inGradingEntries.length === 1) {
+                                          setViewingSubmission(inGradingEntries[0].sub);
+                                        } else {
+                                          setStudentExamsModal({
+                                            uid: member.studentUid,
+                                            name: getMemberDisplayName(member),
+                                            email: member.studentEmail,
+                                            filter: 'in_grading',
+                                          });
+                                        }
+                                      }}
+                                      title="Ver avaliações entregues por este aluno que estão em correção"
+                                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1 ${
+                                        inGradingEntries.length > 0
+                                          ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/35'
+                                          : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] border-[var(--border-color)]'
+                                      }`}
+                                    >
+                                      <span className="material-symbols-outlined text-[14px]">pending_actions</span>
+                                      <span>Em correção</span>
+                                      {inGradingEntries.length > 0 && (
+                                        <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-black text-[9px] font-black">
+                                          {inGradingEntries.length}
+                                        </span>
+                                      )}
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setStudentExamsModal({
+                                          uid: member.studentUid,
+                                          name: getMemberDisplayName(member),
+                                          email: member.studentEmail,
+                                          filter: 'graded',
+                                        })
+                                      }
+                                      title="Ver lista de avaliações já corrigidas deste aluno"
+                                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1 ${
+                                        gradedEntries.length > 0
+                                          ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border-emerald-500/35'
+                                          : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] border-[var(--border-color)]'
+                                      }`}
+                                    >
+                                      <span className="material-symbols-outlined text-[14px]">task_alt</span>
+                                      <span>Corrigidas</span>
+                                      {gradedEntries.length > 0 && (
+                                        <span className="px-1.5 py-0.2 rounded-full bg-emerald-500 text-black text-[9px] font-black">
+                                          {gradedEntries.length}
+                                        </span>
+                                      )}
+                                    </button>
+
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -4820,17 +5673,38 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
           classDatabaseScripts={classDbMaterials}
           teacherUid={user.uid}
           onClose={() => setViewingSubmission(null)}
+          onClearGrade={async (submissionId) => {
+            const target = submissions.find((s) => s.id === submissionId) || viewingSubmission;
+            await handleClearSubmissionGrade(target);
+          }}
           onDeleteSubmission={async (submissionId) => {
+            if (!selectedClass) return;
             try {
+              const target = submissions.find((s) => s.id === submissionId) || viewingSubmission;
               await deleteScript(submissionId);
               setSubmissions((prev) => prev.filter((s) => s.id !== submissionId));
               setViewingSubmission(null);
+              await logExamAuditEvent({
+                classId: selectedClass.id,
+                action: 'SUBMISSION_DELETED',
+                actorUid: actorInfo.uid,
+                actorName: actorInfo.name,
+                actorEmail: actorInfo.email,
+                studentUid: target.authorUid,
+                studentName: formatStudentDisplayName(target.authorName, target.authorEmail),
+                examSessionId: target.examSessionId || null,
+                examSessionLabel: target.examSessionLabel || null,
+                submissionId,
+                details: `Entrega "${target.title}" excluída pela tela de correção.`,
+              });
               showFeedback('success', 'Entrega de avaliação excluída com sucesso.');
             } catch (err: any) {
               showFeedback('error', 'Falha ao excluir entrega: ' + (err?.message || 'Erro'));
             }
           }}
-          onSaved={({ submissionId, grade, gradePublished, teacherFeedback, autoGradeDetails }) => {
+          onSaved={async ({ submissionId, grade, gradePublished, teacherFeedback, autoGradeDetails }) => {
+            const existingTarget = submissions.find((s) => s.id === submissionId) || viewingSubmission;
+            const wasPreviouslyGraded = isSubmissionGraded(existingTarget);
             setSubmissions((prev) =>
               prev.map((s) =>
                 s.id === submissionId
@@ -4839,12 +5713,425 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
               )
             );
             setViewingSubmission(null);
+            if (selectedClass) {
+              await logExamAuditEvent({
+                classId: selectedClass.id,
+                action: wasPreviouslyGraded ? 'SUBMISSION_GRADE_EDITED' : 'SUBMISSION_GRADED',
+                actorUid: actorInfo.uid,
+                actorName: actorInfo.name,
+                actorEmail: actorInfo.email,
+                studentUid: existingTarget.authorUid,
+                studentName: formatStudentDisplayName(existingTarget.authorName, existingTarget.authorEmail),
+                examSessionId: existingTarget.examSessionId || null,
+                examSessionLabel: existingTarget.examSessionLabel || null,
+                submissionId,
+                details: `${wasPreviouslyGraded ? 'Correção editada' : 'Correção salva'} para ${formatStudentDisplayName(existingTarget.authorName, existingTarget.authorEmail)}: ${grade.toFixed(1)}/100 (${gradePublished ? 'Publicada' : 'Rascunho'}).`,
+              });
+            }
             showFeedback(
               'success',
               `Nota ${grade.toFixed(1)} / 100 salva${gradePublished ? ' e publicada para o aluno' : ''}!`
             );
           }}
         />
+      )}
+
+      {/* MODAL DE RESULTADOS CONSOLIDADOS, GRÁFICOS E EXPORTAÇÃO PDF */}
+      {analyticsExamProcess && selectedClass && (
+        <ExamResultsAnalyticsModal
+          examProcess={analyticsExamProcess}
+          allExamProcesses={mergedExamProcesses}
+          approvedMembers={approvedMembers}
+          examLogs={examLogs}
+          className={selectedClass.name}
+          onClose={() => setAnalyticsSessionId(null)}
+          onOpenSubmission={(sub) => {
+            setAnalyticsSessionId(null);
+            setViewingSubmission(sub);
+          }}
+          onPublishAllGrades={handlePublishAllGrades}
+        />
+      )}
+
+      {/* MODAL DE CONFIRMAÇÃO: CORRIGIR TODAS AS PENDENTES */}
+      {batchGradeSessionId && (() => {
+        const proc = mergedExamProcesses.find((p) => p.id === batchGradeSessionId);
+        if (!proc) return null;
+        return (
+          <div className="fixed inset-0 z-[99999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
+            <div className="bg-[var(--bg-surface)] border border-purple-500/40 rounded-3xl w-full max-w-2xl shadow-2xl p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl bg-purple-500/15 text-purple-400 flex items-center justify-center">
+                    <span className="material-symbols-outlined text-[22px]">auto_fix_high</span>
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                      Corrigir Todas as Entregas Pendentes?
+                    </h3>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      {proc.label} • <strong>{proc.pendingGradingCount}</strong> pendente(s) ({proc.gradedCount} já corrigida(s) serão preservada(s))
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isBatchGrading}
+                  onClick={() => setBatchGradeSessionId(null)}
+                  className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[18px]">close</span>
+                </button>
+              </div>
+
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 leading-relaxed">
+                As notas geradas serão salvas inicialmente como <strong>Rascunho</strong> para você revisar na tabela/gráficos ou editar individualmente antes de publicar para os alunos. Quem já foi corrigido individualmente <strong>não</strong> será alterado.
+              </div>
+
+              {classExamMaterials.length > 0 && (
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                    Prova / Gabarito de Referência:
+                  </label>
+                  <select
+                    value={batchGradeExamId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setBatchGradeExamId(nextId);
+                      const found = classExamMaterials.find((m) => m.id === nextId);
+                      if (found?.answerKeySql !== undefined) {
+                        setBatchGradeAnswerKeySql(found.answerKeySql || '');
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
+                  >
+                    {classExamMaterials.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                  Gabarito SQL (cada comando separado por ;)
+                </label>
+                <textarea
+                  rows={6}
+                  value={batchGradeAnswerKeySql}
+                  onChange={(e) => setBatchGradeAnswerKeySql(e.target.value)}
+                  placeholder="Cole ou confira os comandos SQL do gabarito oficial..."
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-purple-500"
+                />
+              </div>
+
+              {batchGradeProgress && (
+                <div className="text-xs font-bold text-purple-300">
+                  Corrigindo entrega {batchGradeProgress.done} de {batchGradeProgress.total}...
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-color)]">
+                <button
+                  type="button"
+                  disabled={isBatchGrading}
+                  onClick={() => setBatchGradeSessionId(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={isBatchGrading || !batchGradeAnswerKeySql.trim()}
+                  onClick={handleBatchGradeConfirm}
+                  className="px-5 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-emerald-600 text-white font-bold text-xs shadow cursor-pointer disabled:opacity-45"
+                >
+                  {isBatchGrading ? 'Corrigindo...' : `Confirmar e Corrigir (${proc.pendingGradingCount})`}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL DE INSERÇÃO MANUAL DE ENTREGA DO ALUNO */}
+      {manualSubmissionModal && (
+        <div className="fixed inset-0 z-[99999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <form
+            onSubmit={handleManualSubmissionSubmit}
+            className="bg-[var(--bg-surface)] border border-[#0288D1]/40 rounded-3xl w-full max-w-2xl shadow-2xl p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-[#0288D1]/15 text-[#29B6F6] flex items-center justify-center">
+                  <span className="material-symbols-outlined text-[22px]">note_add</span>
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                    Inserir Entrega Manual para Aluno
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Avaliação: {manualSubmissionModal.examSessionLabel}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setManualSubmissionModal(null)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                  Aluno Matriculado
+                </label>
+                <select
+                  required
+                  value={manualSubmissionModal.studentUid}
+                  onChange={(e) =>
+                    setManualSubmissionModal((prev) =>
+                      prev ? { ...prev, studentUid: e.target.value } : null
+                    )
+                  }
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
+                >
+                  {approvedMembers.map((m) => (
+                    <option key={m.studentUid} value={m.studentUid}>
+                      {getMemberDisplayName(m)} ({m.studentEmail})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                  Título / Arquivo
+                </label>
+                <input
+                  type="text"
+                  value={manualSubTitle}
+                  onChange={(e) => setManualSubTitle(e.target.value)}
+                  placeholder="avaliacao.sql"
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-semibold text-[var(--text-secondary)]">
+                  Conteúdo SQL da Entrega
+                </label>
+                <label className="px-2.5 py-1 rounded-lg bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-[11px] font-bold text-sky-300 cursor-pointer flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[14px]">upload_file</span>
+                  <span>Carregar .sql / .txt</span>
+                  <input
+                    type="file"
+                    accept=".sql,.txt,text/plain"
+                    className="hidden"
+                    onChange={(ev) => {
+                      const f = ev.target.files?.[0];
+                      ev.target.value = '';
+                      if (!f) return;
+                      const reader = new FileReader();
+                      reader.onload = (re) => {
+                        if (typeof re.target?.result === 'string') {
+                          setManualSubContent(re.target.result);
+                          setManualSubTitle(f.name);
+                        }
+                      };
+                      reader.readAsText(f);
+                    }}
+                  />
+                </label>
+              </div>
+              <textarea
+                required
+                rows={9}
+                value={manualSubContent}
+                onChange={(e) => setManualSubContent(e.target.value)}
+                placeholder="Cole aqui o código SQL entregue pelo aluno..."
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#0288D1]"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-color)]">
+              <button
+                type="button"
+                onClick={() => setManualSubmissionModal(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingManualSub}
+                className="px-5 py-2 rounded-xl bg-[#0288D1] hover:bg-[#0277BD] text-white font-bold text-xs shadow cursor-pointer disabled:opacity-50"
+              >
+                {isSavingManualSub ? 'Salvando...' : 'Salvar Entrega Manual'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL: LISTA DE AVALIAÇÕES DO ALUNO (EM CORREÇÃO / CORRIGIDAS) */}
+      {studentExamsModal && (() => {
+        const entries = mergedExamProcesses
+          .map((p) => {
+            const grp = p.studentGroups.find((g) => g.studentUid === studentExamsModal.uid);
+            return grp ? { proc: p, sub: grp.latest } : null;
+          })
+          .filter(Boolean) as Array<{
+            proc: (typeof mergedExamProcesses)[number];
+            sub: SavedScriptItem;
+          }>;
+        const filteredEntries = entries.filter((e) =>
+          studentExamsModal.filter === 'in_grading'
+            ? !isSubmissionGraded(e.sub)
+            : isSubmissionGraded(e.sub)
+        );
+        return (
+          <div className="fixed inset-0 z-[99999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
+            <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-3xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-[var(--border-color)] flex items-center justify-between gap-2 bg-[var(--bg-primary)]/50">
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                    {studentExamsModal.filter === 'in_grading'
+                      ? 'Avaliações Em Correção'
+                      : 'Avaliações Corrigidas'}{' '}
+                    • {studentExamsModal.name}
+                  </h3>
+                  <p className="text-[11px] font-mono text-[var(--text-muted)]">
+                    {studentExamsModal.email}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStudentExamsModal(null)}
+                  className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[18px]">close</span>
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-2.5">
+                {filteredEntries.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+                    {studentExamsModal.filter === 'in_grading'
+                      ? 'Este aluno não possui nenhuma avaliação pendente de correção.'
+                      : 'Este aluno não possui nenhuma avaliação corrigida ainda.'}
+                  </div>
+                ) : (
+                  filteredEntries.map(({ proc, sub }) => (
+                    <div
+                      key={sub.id}
+                      className="p-3.5 rounded-2xl bg-[var(--bg-primary)] border border-[var(--border-color)] flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div>
+                        <div className="font-bold text-[var(--text-primary)] flex items-center gap-2">
+                          <span>{proc.label}</span>
+                          {isSubmissionGraded(sub) ? (
+                            <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10.5px] font-black">
+                              {Number(sub.grade).toFixed(1)} / 100
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10.5px] font-bold">
+                              Em correção
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10.5px] text-[var(--text-muted)] font-mono mt-0.5">
+                          Entregue em {new Date(sub.submittedAt || sub.createdAt).toLocaleString('pt-BR')} • v{sub.submissionVersion || 1}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStudentExamsModal(null);
+                          setViewingSubmission(sub);
+                        }}
+                        className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-[11px] cursor-pointer"
+                      >
+                        {isSubmissionGraded(sub) ? 'Abrir / Editar Correção' : 'Corrigir Agora'}
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL: LOGS DE AUDITORIA DAS AVALIAÇÕES DA TURMA */}
+      {isExamLogsModalOpen && selectedClass && (
+        <div className="fixed inset-0 z-[99999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-3xl w-full max-w-4xl max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[var(--border-color)] flex items-center justify-between gap-2 bg-[var(--bg-primary)]/50">
+              <div className="flex items-center gap-2.5">
+                <span className="material-symbols-outlined text-purple-400 text-[22px]">history</span>
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                    Log de Operações em Avaliações • {selectedClass.name}
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Registro imutável de criações, correções, edições, exclusões, entregas manuais e backups ({examLogs.length} evento(s))
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsExamLogsModalOpen(false)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto space-y-2">
+              {examLogs.length === 0 ? (
+                <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+                  Nenhuma operação de avaliação registrada ainda nesta turma.
+                </div>
+              ) : (
+                examLogs.map((log) => (
+                  <div
+                    key={log.id}
+                    className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] flex flex-wrap items-start justify-between gap-2 text-xs"
+                  >
+                    <div className="space-y-1 flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="px-2 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/30 text-purple-300 text-[10px] font-bold">
+                          {EXAM_AUDIT_ACTION_LABELS[log.action] || log.action}
+                        </span>
+                        {log.examSessionLabel && (
+                          <span className="text-[10.5px] font-semibold text-sky-300">
+                            {log.examSessionLabel}
+                          </span>
+                        )}
+                        {log.studentName && (
+                          <span className="text-[10.5px] font-bold text-[var(--text-primary)]">
+                            • Aluno: {log.studentName}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[var(--text-secondary)]">{log.details}</p>
+                    </div>
+                    <div className="text-right font-mono text-[10px] text-[var(--text-muted)] shrink-0">
+                      <div>{new Date(log.timestamp).toLocaleString('pt-BR')}</div>
+                      <div>{log.actorName}</div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* MODAL DE MONITORAMENTO AO VIVO DA TELA DO ALUNO ("Ver Tela") */}

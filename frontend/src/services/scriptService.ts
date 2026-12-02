@@ -5,6 +5,7 @@ import {
   getDocs,
   updateDoc,
   deleteDoc,
+  onSnapshot,
   query,
   where,
   writeBatch,
@@ -16,6 +17,7 @@ import {
   formatSolutionTitle,
 } from './scriptsLoader';
 import { withFirestoreTimeout } from './firestoreUtils';
+import { formatStudentDisplayName } from '../utils/studentNameFormatter';
 export { filterPersonalSavedScripts, computeDatabasesFingerprint } from '../utils/classroomHelpers';
 import type { SavedScriptItem, SavedScriptCategory, UserRole, AutoGradeDetails } from '../types';
 
@@ -367,7 +369,7 @@ export async function submitExam(params: {
 
   const nextVersion = previousSubmissionsCount + 1;
   const versionSuffix = nextVersion > 1 ? ` (Versão ${nextVersion})` : '';
-  const safeStudentName = (params.studentName || 'Aluno').trim().slice(0, 100) || 'Aluno';
+  const safeStudentName = formatStudentDisplayName(params.studentName, params.studentEmail).slice(0, 100) || 'Aluno';
   const safeStudentEmail = (params.studentEmail || '').trim().slice(0, 150);
   const safeTitle = `[Entrega] ${params.examTitle} - ${safeStudentName}${versionSuffix}`.slice(0, 250);
   const safeDescription = `Resolução da avaliação enviada pelo aluno em ${new Date().toLocaleString('pt-BR')} (Envio v${nextVersion})`.slice(0, 500);
@@ -733,4 +735,186 @@ export async function deleteScriptsBatch(ids: string[]): Promise<number> {
     deleted++;
   }
   return deleted;
+}
+
+/**
+ * Escuta em tempo real (onSnapshot) todas as entregas de avaliação da turma.
+ * Atualiza instantaneamente a lista e contadores quando um aluno envia uma prova.
+ */
+export function subscribeToExamSubmissions(
+  classId: string,
+  callback: (submissions: SavedScriptItem[]) => void
+): () => void {
+  if (!classId) {
+    callback([]);
+    return () => {};
+  }
+
+  const q = query(
+    collection(db, 'savedScripts'),
+    where('classIds', 'array-contains', classId)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const submissions: SavedScriptItem[] = [];
+      snap.forEach((d) => {
+        const data = d.data() as Omit<SavedScriptItem, 'id'>;
+        if (data.category === 'exam_submission' && !data.isTemporary) {
+          submissions.push({ id: d.id, ...data });
+        }
+      });
+      callback(
+        submissions.sort((a, b) =>
+          (b.submittedAt || b.createdAt || '').localeCompare(a.submittedAt || a.createdAt || '')
+        )
+      );
+    },
+    (err) => {
+      console.warn('[ScriptService] Erro no listener de entregas em tempo real:', err);
+    }
+  );
+}
+
+/**
+ * Exclui apenas a correção/nota de uma entrega (mantendo o script SQL entregue pelo aluno 100% intacto).
+ */
+export async function clearExamSubmissionGrade(submissionId: string): Promise<void> {
+  const now = new Date().toISOString();
+  const scriptRef = doc(db, 'savedScripts', submissionId);
+  await withFirestoreTimeout(
+    updateDoc(scriptRef, {
+      grade: null,
+      teacherFeedback: null,
+      gradedAt: null,
+      gradedBy: null,
+      gradePublished: null,
+      autoGradeDetails: null,
+      updatedAt: now,
+    }),
+    10000,
+    'excluir correção da entrega'
+  );
+}
+
+/**
+ * Publica em lote notas que já foram corrigidas (ex.: rascunhos gerados no "Corrigir Todas").
+ */
+export async function publishExamGradesBatch(submissionIds: string[]): Promise<number> {
+  const uniqueIds = Array.from(new Set(submissionIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+
+  const now = new Date().toISOString();
+  const chunkSize = 400;
+  let published = 0;
+
+  for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+    const chunk = uniqueIds.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    chunk.forEach((id) => {
+      batch.update(doc(db, 'savedScripts', id), {
+        gradePublished: true,
+        updatedAt: now,
+      });
+    });
+    await withFirestoreTimeout(batch.commit(), 12000, 'publicar notas em lote');
+    published += chunk.length;
+  }
+
+  return published;
+}
+
+/**
+ * Insere manualmente uma entrega para um aluno na avaliação (preservando versionamento existente).
+ */
+export async function createManualExamSubmission(params: {
+  studentUid: string;
+  studentName: string;
+  studentEmail: string;
+  classId: string;
+  examTitle: string;
+  content: string;
+  examSessionId?: string | null;
+  examSessionLabel?: string | null;
+  insertedByName: string;
+}): Promise<SavedScriptItem> {
+  const now = new Date().toISOString();
+  let previousSubmissionsCount = 0;
+
+  try {
+    const prevQ = query(
+      collection(db, 'savedScripts'),
+      where('authorUid', '==', params.studentUid),
+      where('category', '==', 'exam_submission')
+    );
+    const snap = await withFirestoreTimeout(
+      getDocs(prevQ),
+      10000,
+      'consultar entregas anteriores do aluno'
+    );
+    const classSubs: SavedScriptItem[] = [];
+    snap.forEach((d) => {
+      const data = d.data() as Omit<SavedScriptItem, 'id'>;
+      const belongsToClass = (data.classIds || []).includes(params.classId);
+      const belongsToSession = !params.examSessionId || data.examSessionId === params.examSessionId;
+      if (belongsToClass && belongsToSession) {
+        classSubs.push({ id: d.id, ...data });
+      }
+    });
+    previousSubmissionsCount = classSubs.length;
+
+    const batch = writeBatch(db);
+    let pendingBatchUpdates = 0;
+    classSubs.forEach((sub) => {
+      if (sub.isLatestSubmission !== false) {
+        batch.update(doc(db, 'savedScripts', sub.id), { isLatestSubmission: false });
+        pendingBatchUpdates += 1;
+      }
+    });
+    if (pendingBatchUpdates > 0) {
+      await withFirestoreTimeout(
+        batch.commit(),
+        10000,
+        'atualizar versão anterior na entrega manual'
+      );
+    }
+  } catch (err) {
+    console.warn('[createManualExamSubmission] Aviso ao consultar versões prévias:', err);
+  }
+
+  const nextVersion = previousSubmissionsCount + 1;
+  const versionSuffix = nextVersion > 1 ? ` (Versão ${nextVersion})` : '';
+  const safeStudentName = formatStudentDisplayName(params.studentName, params.studentEmail).slice(0, 100);
+  const safeStudentEmail = (params.studentEmail || '').trim().slice(0, 150);
+  const safeTitle = `[Entrega Manual] ${params.examTitle} - ${safeStudentName}${versionSuffix}`.slice(0, 250);
+  const safeDescription = `Entrega inserida manualmente pelo docente ${params.insertedByName} em ${new Date().toLocaleString('pt-BR')} (Envio v${nextVersion})`.slice(0, 500);
+
+  const payload = {
+    title: safeTitle,
+    description: safeDescription,
+    content: (params.content || '').slice(0, 1000000),
+    authorUid: params.studentUid,
+    authorName: safeStudentName,
+    authorEmail: safeStudentEmail,
+    authorRole: 'aluno' as UserRole,
+    category: 'exam_submission' as SavedScriptCategory,
+    classIds: [params.classId],
+    examSessionId: params.examSessionId ? params.examSessionId.slice(0, 128) : null,
+    examSessionLabel: params.examSessionLabel ? params.examSessionLabel.slice(0, 120) : null,
+    submissionVersion: nextVersion,
+    isLatestSubmission: true,
+    submittedAt: now,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const docRef = await withFirestoreTimeout(
+    addDoc(collection(db, 'savedScripts'), payload),
+    15000,
+    'inserir entrega manual'
+  );
+  return {
+    id: docRef.id,
+    ...payload,
+  };
 }

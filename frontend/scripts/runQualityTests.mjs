@@ -58,6 +58,12 @@ const clipboardGuard = await import(
 const autoGrader = await import(
   pathToFileURL(path.join(FRONTEND_DIR, 'src/services/autoGraderService.ts')).href
 );
+const examAnalytics = await import(
+  pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/examAnalytics.ts')).href
+);
+const nameFormatter = await import(
+  pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/studentNameFormatter.ts')).href
+);
 
 let passedCount = 0;
 let failedCount = 0;
@@ -467,6 +473,187 @@ await runTest('9.3 Entrega resiliente: submitExam com timeout/batch seguro e fal
   assert.ok(appSrc.includes('const latestClass = activeClassItemRef.current;'), 'handleDeliverExam deve evitar stale closure');
   assert.ok(appSrc.includes('ENTREGA_CONTINGENCIA_'), 'handleDeliverExam deve gerar download de contingência .sql em falha');
   assert.ok(appSrc.includes('sqleditor_pending_exam_alerts_'), 'App.tsx deve enfileirar alertas anti-trapaça em falha');
+});
+
+// ---------------------------------------------------------------------------
+// 10. Gestão Avançada de Provas, Presença Contínua, Backup & Resultados
+// ---------------------------------------------------------------------------
+await runTest('10.1 isSubmissionGraded e computeExamProcessStatus diferenciam "Em correção", "Corrigida" e grade=null', () => {
+  assert.equal(examAnalytics.isSubmissionGraded({ grade: null }), false);
+  assert.equal(examAnalytics.isSubmissionGraded({ grade: undefined }), false);
+  assert.equal(examAnalytics.isSubmissionGraded({ grade: 0 }), true);
+  assert.equal(examAnalytics.isSubmissionGraded({ grade: 87.5 }), true);
+
+  assert.equal(
+    examAnalytics.computeExamProcessStatus({
+      status: 'active',
+      uniqueStudentsCount: 10,
+      gradedLatestCount: 0,
+    }),
+    'active'
+  );
+  assert.equal(
+    examAnalytics.computeExamProcessStatus({
+      status: 'ended',
+      uniqueStudentsCount: 10,
+      gradedLatestCount: 9,
+    }),
+    'in_grading'
+  );
+  assert.equal(
+    examAnalytics.computeExamProcessStatus({
+      status: 'ended',
+      uniqueStudentsCount: 10,
+      gradedLatestCount: 10,
+    }),
+    'graded'
+  );
+  assert.equal(
+    examAnalytics.computeExamProcessStatus({
+      status: 'ended',
+      uniqueStudentsCount: 0,
+      gradedLatestCount: 0,
+    }),
+    'no_submissions'
+  );
+});
+
+await runTest('10.2 formatStudentDisplayName substitui "Aluno(a) SQLEditor" pelo nome derivado do e-mail', () => {
+  assert.equal(
+    nameFormatter.formatStudentDisplayName('Aluno(a) SQLEditor', 'maria.eduarda.silva@aluno.senai.br'),
+    'Maria Eduarda Silva'
+  );
+  assert.equal(
+    nameFormatter.formatStudentDisplayName('', 'joao_pedro123@gmail.com'),
+    'Joao Pedro123'
+  );
+  assert.equal(
+    nameFormatter.formatStudentDisplayName('CARLOS HENRIQUE', 'carlos@senai.br'),
+    'Carlos Henrique'
+  );
+});
+
+await runTest('10.3 computeExamAnalytics calcula tabela por aluno/questão e estatísticas da turma', () => {
+  const members = [
+    {
+      id: 'm1',
+      classId: 'c1',
+      classCode: 'ABC123',
+      className: 'Turma A',
+      studentUid: 'u1',
+      studentName: 'Aluno(a) SQLEditor',
+      studentEmail: 'ana.paula@senai.br',
+      status: 'approved',
+      requestedAt: '2026-12-01T10:00:00Z',
+    },
+    {
+      id: 'm2',
+      classId: 'c1',
+      classCode: 'ABC123',
+      className: 'Turma A',
+      studentUid: 'u2',
+      studentName: 'Bruno Costa',
+      studentEmail: 'bruno@senai.br',
+      status: 'approved',
+      requestedAt: '2026-12-01T10:00:00Z',
+    },
+  ];
+  const sub1 = {
+    id: 's1',
+    title: 'Prova',
+    content: 'SELECT 1;',
+    authorUid: 'u1',
+    authorName: 'Aluno(a) SQLEditor',
+    authorEmail: 'ana.paula@senai.br',
+    authorRole: 'aluno',
+    category: 'exam_submission',
+    classIds: ['c1'],
+    grade: 80,
+    gradePublished: true,
+    createdAt: '2026-12-02T10:00:00Z',
+    updatedAt: '2026-12-02T10:00:00Z',
+    autoGradeDetails: {
+      totalQueries: 2,
+      passedQueries: 1,
+      partialQueries: 1,
+      score: 80,
+      items: [
+        { label: 'Questão 1', passed: true, status: 'correct', maxPoints: 50, earnedPoints: 50, expectedSummary: '', actualSummary: '' },
+        { label: 'Questão 2', passed: false, status: 'partial', maxPoints: 50, earnedPoints: 30, expectedSummary: '', actualSummary: '' },
+      ],
+    },
+  };
+  const proc = {
+    id: 'sess1',
+    label: 'Avaliação P1',
+    status: 'ended',
+    startedAt: '2026-12-02T09:00:00Z',
+    maxScore: 100,
+    submissions: [sub1],
+    studentGroups: [
+      { studentUid: 'u1', studentName: 'Ana Paula', studentEmail: 'ana.paula@senai.br', latest: sub1, extras: [] },
+    ],
+  };
+
+  const analytics = examAnalytics.computeExamAnalytics(proc, members);
+  assert.equal(analytics.rows.length, 2);
+  assert.equal(analytics.rows[0].studentName, 'Ana Paula');
+  assert.equal(analytics.rows[0].totalScore, 80);
+  assert.equal(analytics.rows[0].questionScores[0].earned, 50);
+  assert.equal(analytics.rows[0].questionScores[1].earned, 30);
+  assert.equal(analytics.rows[1].delivered, false);
+  assert.equal(analytics.classSummary.averageScore, 80);
+  assert.equal(analytics.classSummary.passRate, 100);
+  assert.equal(analytics.questionStats.length, 2);
+});
+
+await runTest('10.4 buildExamBackupPackage e validateExamBackupPackage validam integridade do backup JSON', () => {
+  const pkg = examAnalytics.buildExamBackupPackage({
+    exportedBy: { uid: 'prof1', name: 'Prof. William', email: 'william@senai.br' },
+    classItem: {
+      id: 'c1',
+      name: 'I1DEV-A',
+      course: 'TDS',
+      code: 'ABC123',
+      teacherId: 'prof1',
+      teacherName: 'Prof. William',
+      teacherEmail: 'william@senai.br',
+      createdAt: '2026-12-01T00:00:00Z',
+      active: true,
+    },
+    session: {
+      id: 'sess1',
+      classId: 'c1',
+      label: 'Avaliação Oficial',
+      status: 'ended',
+      startedAt: '2026-12-02T09:00:00Z',
+      maxScore: 100,
+      createdBy: 'prof1',
+      createdAt: '2026-12-02T09:00:00Z',
+      updatedAt: '2026-12-02T11:00:00Z',
+    },
+    examMaterials: [],
+    databaseMaterials: [],
+    submissions: [],
+  });
+  const ok = examAnalytics.validateExamBackupPackage(pkg);
+  assert.equal(ok.valid, true);
+  const bad = examAnalytics.validateExamBackupPackage({ format: 'outro' });
+  assert.equal(bad.valid, false);
+});
+
+await runTest('10.5 Regras de exam_logs, presença contínua em background e controles de prova estão ativos', () => {
+  const rules = fs.readFileSync(path.join(ROOT_DIR, 'firestore.rules'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/App.tsx'), 'utf8');
+  const panelSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'), 'utf8');
+  assert.ok(rules.includes('match /exam_logs/{logId}'));
+  assert.ok(rules.includes('isValidExamLog'));
+  assert.ok(appSrc.includes('sendPresenceHeartbeat(true, classIdsList, true)'));
+  assert.ok(panelSrc.includes('subscribeToExamSubmissions'));
+  assert.ok(panelSrc.includes('Corrigir Todas'));
+  assert.ok(panelSrc.includes('Editar Correção'));
+  assert.ok(panelSrc.includes('Excluir Correção'));
+  assert.ok(panelSrc.includes('Reimportar Backup'));
 });
 
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);

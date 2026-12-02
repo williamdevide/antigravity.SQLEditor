@@ -36,6 +36,10 @@ rules_version = '2';
 //   - teacherId: string (obrigatório, tamanho 1 a 128) - UID do professor proprietário (imutável)
 //   - teacherName: string (obrigatório, tamanho 1 a 100) - Nome completo do professor responsável
 //   - teacherEmail: string (obrigatório, tamanho até 150) - E-mail institucional do professor
+//   - examSessionId: string (opcional/null, tamanho até 128) - ID da sessão de avaliação vinculada
+//   - examSessionLabel: string (opcional/null, tamanho até 150) - Rótulo da sessão de avaliação vinculada
+//   - submissionVersion: number (opcional/null) - Versão sequencial da entrega de avaliação
+//   - isLatestSubmission: bool (opcional/null) - Indica se é a versão mais recente da entrega
 //   - createdAt: string (obrigatório, tamanho até 50) - Data ISO de criação (imutável)
 //   - active: bool (obrigatório) - Indicador se a turma está ativa
 //   - studentCount: int (opcional/null, >= 0) - Contador de alunos matriculados na turma
@@ -103,6 +107,10 @@ rules_version = '2';
 //   - autoGradeDetails: map (opcional, máx 50 chaves) - Detalhes estruturados da correção automática
 //   - isTemporary: bool (opcional) - Indicador de script temporário (backup pré-avaliação)
 //   - submittedAt: string (opcional, null ou tamanho até 50) - Data ISO de envio da resolução de avaliação
+//   - examSessionId: string (opcional/null, tamanho até 128) - ID da sessão de avaliação vinculada
+//   - examSessionLabel: string (opcional/null, tamanho até 150) - Rótulo da sessão de avaliação vinculada
+//   - submissionVersion: number (opcional/null) - Versão sequencial da entrega de avaliação
+//   - isLatestSubmission: bool (opcional/null) - Indica se é a versão mais recente da entrega
 //   - createdAt: string (obrigatório, tamanho até 50) - Data ISO de criação (imutável)
 //   - updatedAt: string (obrigatório, tamanho até 50) - Data ISO da última atualização
 //   - id: string (opcional, tamanho até 128) - ID do documento
@@ -177,6 +185,18 @@ rules_version = '2';
 //   - frozenMessage: string (opcional, tamanho até 1000) - Mensagem exibida ao aluno durante o bloqueio
 //   - violationCount: int (opcional, >= 0) - Contador de ocorrências durante a avaliação
 //   - updatedAt: string (tamanho até 50) ou timestamp (opcional) - Data ISO da última atualização
+//
+// 10. Coleção: exam_logs/{logId} (Log Imutável de Auditoria de Avaliações)
+// Document ID: ID único gerado automaticamente pelo Firestore
+// Campos:
+//   - classId: string (obrigatório, tamanho 1 a 128) - ID da turma vinculada
+//   - action: string (obrigatório, enum de ações de auditoria de avaliações)
+//   - actorUid: string (obrigatório, tamanho 1 a 128) - UID do usuário executor
+//   - actorName: string (obrigatório, tamanho até 120) - Nome do usuário executor
+//   - actorEmail: string (obrigatório, tamanho até 150) - E-mail do usuário executor
+//   - details: string (obrigatório, tamanho 1 a 1500) - Descrição detalhada da ação
+//   - timestamp: string (obrigatório, tamanho até 50) - Data/hora ISO da operação
+//   - id, examSessionId, examSessionLabel, studentUid, studentName, submissionId (opcionais/null)
 //
 // ===============================================================
 
@@ -327,7 +347,7 @@ service cloud.firestore {
         data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
         data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100 &&
         data.authorEmail is string && data.authorEmail.size() <= 150 &&
-        (!('authorRole' in data) || (data.authorRole is string && data.authorRole in ['aluno', 'professor', 'admin'])) &&
+        (!('authorRole' in data) || data.authorRole == null || (data.authorRole is string && data.authorRole in ['aluno', 'professor', 'admin'])) &&
         data.category is string && (data.category in ['student_saved', 'class_database', 'example', 'exercise', 'solution', 'exam', 'exam_submission']) &&
         data.classIds is list && data.classIds.size() <= 50 &&
         data.createdAt is string && data.createdAt.size() <= 50 &&
@@ -337,7 +357,7 @@ service cloud.firestore {
         (!('visibleInClassroom' in data) || data.visibleInClassroom == null || data.visibleInClassroom is bool) &&
         (!('visibleInExam' in data) || data.visibleInExam == null || data.visibleInExam is bool) &&
         (!('answerKeySql' in data) || data.answerKeySql == null || (data.answerKeySql is string && data.answerKeySql.size() <= 1000000)) &&
-        (!('grade' in data) || data.grade == null || data.grade is number) &&
+        (!('grade' in data) || data.grade == null || data.grade is int || data.grade is number) &&
         (!('teacherFeedback' in data) || data.teacherFeedback == null || (data.teacherFeedback is string && data.teacherFeedback.size() <= 5000)) &&
         (!('gradedAt' in data) || data.gradedAt == null || (data.gradedAt is string && data.gradedAt.size() <= 50)) &&
         (!('gradedBy' in data) || data.gradedBy == null || (data.gradedBy is string && data.gradedBy.size() <= 128)) &&
@@ -346,7 +366,7 @@ service cloud.firestore {
         (!('isTemporary' in data) || data.isTemporary == null || data.isTemporary is bool) &&
         (!('submittedAt' in data) || data.submittedAt == null || (data.submittedAt is string && data.submittedAt.size() <= 50)) &&
         (!('examSessionId' in data) || data.examSessionId == null || (data.examSessionId is string && data.examSessionId.size() <= 128)) &&
-        (!('examSessionLabel' in data) || data.examSessionLabel == null || (data.examSessionLabel is string && data.examSessionLabel.size() <= 120)) &&
+        (!('examSessionLabel' in data) || data.examSessionLabel == null || (data.examSessionLabel is string && data.examSessionLabel.size() <= 150)) &&
         (!('submissionVersion' in data) || data.submissionVersion == null || data.submissionVersion is int || data.submissionVersion is number) &&
         (!('isLatestSubmission' in data) || data.isLatestSubmission == null || data.isLatestSubmission is bool) &&
         (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 128));
@@ -479,6 +499,38 @@ service cloud.firestore {
         (!('maxScore' in data) || data.maxScore == null || data.maxScore is int || data.maxScore is number) &&
         (!('examScriptIds' in data) || data.examScriptIds == null || (data.examScriptIds is list && data.examScriptIds.size() <= 50)) &&
         (!('autoOpenScriptIds' in data) || data.autoOpenScriptIds == null || (data.autoOpenScriptIds is list && data.autoOpenScriptIds.size() <= 50));
+    }
+
+    // Validador de esquema e limites para a coleção 'exam_logs'
+    function isValidExamLog(data) {
+      return data.classId is string && data.classId.size() >= 1 && data.classId.size() <= 128 &&
+        data.action is string && (data.action in [
+          'EXAM_CREATED',
+          'EXAM_ENDED',
+          'EXAM_RENAMED',
+          'EXAM_DELETED',
+          'SUBMISSION_GRADED',
+          'SUBMISSION_GRADE_EDITED',
+          'SUBMISSION_GRADE_DELETED',
+          'BATCH_GRADED',
+          'GRADES_PUBLISHED_BATCH',
+          'SUBMISSION_MANUAL_CREATED',
+          'SUBMISSION_DELETED',
+          'BACKUP_EXPORTED',
+          'BACKUP_IMPORTED',
+          'NAMES_STANDARDIZED'
+        ]) &&
+        data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+        data.actorName is string && data.actorName.size() <= 120 &&
+        data.actorEmail is string && data.actorEmail.size() <= 150 &&
+        data.details is string && data.details.size() >= 1 && data.details.size() <= 1500 &&
+        data.timestamp is string && data.timestamp.size() <= 50 &&
+        (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 128)) &&
+        (!('examSessionId' in data) || data.examSessionId == null || (data.examSessionId is string && data.examSessionId.size() <= 128)) &&
+        (!('examSessionLabel' in data) || data.examSessionLabel == null || (data.examSessionLabel is string && data.examSessionLabel.size() <= 150)) &&
+        (!('studentUid' in data) || data.studentUid == null || (data.studentUid is string && data.studentUid.size() <= 128)) &&
+        (!('studentName' in data) || data.studentName == null || (data.studentName is string && data.studentName.size() <= 120)) &&
+        (!('submissionId' in data) || data.submissionId == null || (data.submissionId is string && data.submissionId.size() <= 128));
     }
 
     // ===============================================================
@@ -896,6 +948,23 @@ service cloud.firestore {
       // Exclusão: exclusivamente Administrador ou professor da turma
       allow delete: if isAuthenticated() &&
                        (isAdmin() || isClassTeacher(resource.data.classId));
+    }
+
+    // ===============================================================
+    // Coleção: exam_logs/{logId} (Log Imutável de Auditoria de Avaliações)
+    // ===============================================================
+    match /exam_logs/{logId} {
+      // Leitura: exclusivamente Administradores ou professores aprovados
+      allow get, list: if isAuthenticated() && (isAdmin() || isTeacherApproved());
+
+      // Criação: exclusivamente Administrador ou professor da turma (sem spoofing de actorUid)
+      allow create: if isAuthenticated() &&
+                       isValidExamLog(request.resource.data) &&
+                       (isAdmin() || isClassTeacher(request.resource.data.classId)) &&
+                       (request.resource.data.actorUid == request.auth.uid || isAdmin());
+
+      // Atualização e Exclusão: estritamente proibidos para garantir imutabilidade do log
+      allow update, delete: if false;
     }
 
     // ===============================================================

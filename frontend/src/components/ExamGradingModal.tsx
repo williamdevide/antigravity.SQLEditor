@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { autoGradeStudentSubmission } from '../services/autoGraderService';
 import { gradeExamSubmission } from '../services/scriptService';
+import { formatStudentDisplayName } from '../utils/studentNameFormatter';
 import type { SavedScriptItem, AutoGradeDetails, AutoGradeQueryDetail } from '../types';
 
 interface ExamGradingModalProps {
@@ -17,6 +18,7 @@ interface ExamGradingModalProps {
     teacherFeedback: string;
     autoGradeDetails?: AutoGradeDetails;
   }) => void;
+  onClearGrade?: (submissionId: string) => Promise<void>;
   onDeleteSubmission?: (submissionId: string) => void;
 }
 
@@ -31,6 +33,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
   teacherUid,
   onClose,
   onSaved,
+  onClearGrade,
   onDeleteSubmission,
 }) => {
   const [currentSubmission, setCurrentSubmission] = useState<SavedScriptItem>(initialSubmission);
@@ -38,16 +41,22 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
   const [answerKeySql, setAnswerKeySql] = useState<string>(classExams[0]?.answerKeySql || '');
   const [showAnswerKeyEditor, setShowAnswerKeyEditor] = useState<boolean>(!initialSubmission.autoGradeDetails);
   const [grade, setGrade] = useState<string>(
-    initialSubmission.grade !== undefined ? String(initialSubmission.grade) : '0'
+    typeof initialSubmission.grade === 'number' ? String(initialSubmission.grade) : '0'
   );
   const [feedback, setFeedback] = useState<string>(initialSubmission.teacherFeedback || '');
   const [gradePublished, setGradePublished] = useState<boolean>(
     initialSubmission.gradePublished ?? true
   );
   const [autoDetails, setAutoDetails] = useState<AutoGradeDetails | undefined>(
-    initialSubmission.autoGradeDetails
+    initialSubmission.autoGradeDetails || undefined
   );
   const [isSaving, setIsSaving] = useState(false);
+
+  const isCurrentlyGraded = typeof currentSubmission.grade === 'number' && Number.isFinite(currentSubmission.grade);
+  const formattedStudentName = formatStudentDisplayName(
+    currentSubmission.authorName,
+    currentSubmission.authorEmail
+  );
 
   // Filtra outras versões do mesmo aluno para esta avaliação/sessão
   const studentVersions = allStudentSubmissions.filter(
@@ -57,10 +66,10 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
   );
 
   useEffect(() => {
-    setGrade(currentSubmission.grade !== undefined ? String(currentSubmission.grade) : '0');
+    setGrade(typeof currentSubmission.grade === 'number' ? String(currentSubmission.grade) : '0');
     setFeedback(currentSubmission.teacherFeedback || '');
     setGradePublished(currentSubmission.gradePublished ?? true);
-    setAutoDetails(currentSubmission.autoGradeDetails);
+    setAutoDetails(currentSubmission.autoGradeDetails || undefined);
     setShowAnswerKeyEditor(!currentSubmission.autoGradeDetails);
   }, [currentSubmission]);
 
@@ -196,7 +205,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
               )}
             </div>
             <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-              Aluno: <strong>{currentSubmission.authorName}</strong> ({currentSubmission.authorEmail}) • Enviado em{' '}
+              Aluno: <strong>{formattedStudentName}</strong> ({currentSubmission.authorEmail}) • Enviado em{' '}
               {new Date(currentSubmission.submittedAt || currentSubmission.createdAt).toLocaleString('pt-BR')}
             </p>
           </div>
@@ -212,6 +221,39 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
               <span>{numericGradePreview.toFixed(1)}</span>
               <span className="text-[11px] font-semibold opacity-80">/ 100 pts</span>
             </div>
+
+            {onClearGrade && isCurrentlyGraded && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = window.confirm(
+                    `Deseja EXCLUIR apenas a correção/nota de "${formattedStudentName}"?\n\nO script SQL entregue pelo aluno será preservado integralmente e voltará para "Em correção".`
+                  );
+                  if (!ok) return;
+                  try {
+                    setIsSaving(true);
+                    await onClearGrade(currentSubmission.id);
+                    setCurrentSubmission((prev) => ({
+                      ...prev,
+                      grade: null,
+                      teacherFeedback: null,
+                      gradedAt: null,
+                      gradedBy: null,
+                      gradePublished: null,
+                      autoGradeDetails: null,
+                    }));
+                  } finally {
+                    setIsSaving(false);
+                  }
+                }}
+                disabled={isSaving}
+                title="Excluir apenas a correção e nota (mantém o script entregue intacto)"
+                className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-[11px] font-bold cursor-pointer flex items-center gap-1"
+              >
+                <span className="material-symbols-outlined text-[15px]">ink_eraser</span>
+                <span>Excluir Correção</span>
+              </button>
+            )}
 
             {onDeleteSubmission && (
               <button

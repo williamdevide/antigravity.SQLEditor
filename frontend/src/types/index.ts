@@ -332,20 +332,72 @@ export interface SavedScriptItem {
   visibleInClassroom?: boolean; // Olho Modo Sala de Aula (default true)
   visibleInExam?: boolean; // Olho Modo Avaliação (default true para 'exam', false para demais)
   answerKeySql?: string; // Gabarito SQL opcional da avaliação para correção automática
-  grade?: number; // Nota atribuída (0 a 100) em entregas de avaliação
-  teacherFeedback?: string; // Feedback do professor na entrega
-  gradedAt?: string;
-  gradedBy?: string;
-  gradePublished?: boolean; // Se verdadeiro, exibe nota e feedback para o aluno em Minha Classe / Meu Perfil
-  autoGradeDetails?: AutoGradeDetails;
+  grade?: number | null; // Nota atribuída (0 a 100) em entregas de avaliação (null quando correção excluída)
+  teacherFeedback?: string | null; // Feedback do professor na entrega
+  gradedAt?: string | null;
+  gradedBy?: string | null;
+  gradePublished?: boolean | null; // Se verdadeiro, exibe nota e feedback para o aluno em Minha Classe / Meu Perfil
+  autoGradeDetails?: AutoGradeDetails | null;
   isTemporary?: boolean; // Backup automático antes de iniciar o modo avaliação
   submittedAt?: string; // Data/hora formal da entrega da avaliação
   examSessionId?: string | null; // Vínculo da sessão de prova
   examSessionLabel?: string | null;
-  submissionVersion?: number; // Versão sequencial da entrega (1, 2, 3...)
-  isLatestSubmission?: boolean; // Indica se é a versão mais recente ativa
+  submissionVersion?: number | null; // Versão sequencial da entrega (1, 2, 3...)
+  isLatestSubmission?: boolean | null; // Indica se é a versão mais recente ativa
   createdAt: string;
   updatedAt: string;
+}
+
+export type ExamAuditAction =
+  | 'EXAM_CREATED'
+  | 'EXAM_ENDED'
+  | 'EXAM_RENAMED'
+  | 'EXAM_DELETED'
+  | 'SUBMISSION_GRADED'
+  | 'SUBMISSION_GRADE_EDITED'
+  | 'SUBMISSION_GRADE_DELETED'
+  | 'BATCH_GRADED'
+  | 'GRADES_PUBLISHED_BATCH'
+  | 'SUBMISSION_MANUAL_CREATED'
+  | 'SUBMISSION_DELETED'
+  | 'BACKUP_EXPORTED'
+  | 'BACKUP_IMPORTED'
+  | 'NAMES_STANDARDIZED';
+
+export interface ExamAuditLogItem {
+  id: string;
+  classId: string;
+  action: ExamAuditAction;
+  actorUid: string;
+  actorName: string;
+  actorEmail: string;
+  details: string;
+  timestamp: string;
+  examSessionId?: string | null;
+  examSessionLabel?: string | null;
+  studentUid?: string | null;
+  studentName?: string | null;
+  submissionId?: string | null;
+}
+
+export interface ExamBackupPackage {
+  format: 'sqleditor-exam-backup-v1';
+  exportedAt: string;
+  exportedBy: {
+    uid: string;
+    name: string;
+    email: string;
+  };
+  classInfo: {
+    id: string;
+    name: string;
+    course: string;
+    code: string;
+  };
+  session: ExamSessionItem;
+  examMaterials: SavedScriptItem[];
+  databaseMaterials: SavedScriptItem[];
+  submissions: SavedScriptItem[];
 }
 
 export interface ClassPresenceItem {

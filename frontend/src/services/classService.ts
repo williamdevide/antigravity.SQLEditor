@@ -11,6 +11,7 @@ import {
   query,
   where,
   increment,
+  writeBatch,
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { logSystemEvent } from './auditService';
@@ -880,4 +881,91 @@ export async function updateExamSessionLabel(
 export async function deleteExamSession(sessionId: string): Promise<void> {
   if (!sessionId) return;
   await deleteDoc(doc(db, 'exam_sessions', sessionId));
+}
+
+/**
+ * Escuta em tempo real (onSnapshot) todos os processos de avaliação da turma
+ */
+export function subscribeToClassExamSessions(
+  classId: string,
+  callback: (sessions: ExamSessionItem[]) => void
+): () => void {
+  if (!classId) {
+    callback([]);
+    return () => {};
+  }
+  const q = query(collection(db, 'exam_sessions'), where('classId', '==', classId));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: ExamSessionItem[] = [];
+      snap.forEach((d) => {
+        list.push({ id: d.id, ...(d.data() as Omit<ExamSessionItem, 'id'>) });
+      });
+      callback(
+        list.sort((a, b) =>
+          (b.startedAt || b.createdAt || '').localeCompare(a.startedAt || a.createdAt || '')
+        )
+      );
+    },
+    (err) => {
+      console.warn('[ClassService] Erro ao escutar sessões de avaliação em tempo real:', err);
+    }
+  );
+}
+
+/**
+ * Padroniza no Firestore exclusivamente o nome de exibição de alunos com nome genérico
+ * (ex.: "Aluno(a) SQLEditor"), derivando a partir do e-mail institucional ou pessoal.
+ * Nunca altera conteúdos SQL, notas ou datas de entrega.
+ */
+export async function standardizeClassStudentNames(params: {
+  classId: string;
+  members: ClassMemberItem[];
+  submissions: Array<{ id: string; authorUid: string; authorName: string; authorEmail: string }>;
+  isAdmin: boolean;
+}): Promise<number> {
+  const operations: Array<{ ref: ReturnType<typeof doc>; data: Record<string, any> }> = [];
+  const updatedUserUids = new Set<string>();
+
+  for (const m of params.members) {
+    const clean = formatStudentDisplayName(m.studentName, m.studentEmail).slice(0, 100);
+    if (clean && clean !== (m.studentName || '').trim()) {
+      operations.push({
+        ref: doc(db, 'class_members', m.id),
+        data: { studentName: clean },
+      });
+    }
+    if (params.isAdmin && m.studentUid && !updatedUserUids.has(m.studentUid) && clean && clean !== (m.studentName || '').trim()) {
+      updatedUserUids.add(m.studentUid);
+      operations.push({
+        ref: doc(db, 'users', m.studentUid),
+        data: { displayName: clean },
+      });
+    }
+  }
+
+  for (const sub of params.submissions) {
+    const clean = formatStudentDisplayName(sub.authorName, sub.authorEmail).slice(0, 100);
+    if (clean && clean !== (sub.authorName || '').trim()) {
+      operations.push({
+        ref: doc(db, 'savedScripts', sub.id),
+        data: { authorName: clean },
+      });
+    }
+  }
+
+  if (operations.length === 0) return 0;
+
+  const chunkSize = 400;
+  for (let i = 0; i < operations.length; i += chunkSize) {
+    const chunk = operations.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    chunk.forEach((op) => {
+      batch.update(op.ref, op.data);
+    });
+    await withFirestoreTimeout(batch.commit(), 15000, 'padronizar nomes dos alunos');
+  }
+
+  return operations.length;
 }

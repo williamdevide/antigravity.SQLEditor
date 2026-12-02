@@ -1597,7 +1597,7 @@ export const App: React.FC = () => {
   }, [user, userProfile, teacherClasses]);
 
   const sendPresenceHeartbeat = useCallback(
-    (online: boolean, explicitClassIds?: string[]) => {
+    (online: boolean, explicitClassIds?: string[], force = false) => {
       const currentUser = presenceUserRef.current;
       const currentProfile = presenceProfileRef.current;
       const targetIds =
@@ -1609,12 +1609,16 @@ export const App: React.FC = () => {
         updateClassPresence({
           classId: cId,
           uid: currentUser.uid,
-          displayName: currentProfile.displayName || currentUser.displayName || 'Usuário',
+          displayName: formatStudentDisplayName(
+            currentProfile.displayName || currentUser.displayName || '',
+            currentProfile.email || currentUser.email || ''
+          ),
           email: currentProfile.email || currentUser.email || '',
           role: currentProfile.role || 'aluno',
           photoURL: currentProfile.photoURL || currentUser.photoURL || '',
           isOnline: online,
           activeView: activeViewRef.current,
+          force,
         });
       });
     },
@@ -1689,20 +1693,20 @@ export const App: React.FC = () => {
       : [];
     if (!user?.uid || classIdsList.length === 0) return;
 
-    sendPresenceHeartbeat(true, classIdsList);
+    // Força registro online imediato ao entrar ou após recarregamento de avaliação
+    sendPresenceHeartbeat(true, classIdsList, true);
+    // Mantém usuário logado como online continuamente mesmo quando em outra guia ou tela
     const interval = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') {
-        sendPresenceHeartbeat(true, classIdsList);
-      }
+      sendPresenceHeartbeat(true, classIdsList);
     }, 120000);
 
     const handleWakeUp = () => {
-      if (document.visibilityState !== 'hidden') {
-        sendPresenceHeartbeat(true, classIdsList);
-      }
+      sendPresenceHeartbeat(true, classIdsList);
     };
     const handleUnload = () => {
-      sendPresenceHeartbeat(false, classIdsList);
+      // Não marca como offline durante o reload automático disparado ao iniciar uma avaliação
+      if (suppressExamExitAlertRef.current || isTriggeringExamReloadRef.current) return;
+      sendPresenceHeartbeat(false, classIdsList, true);
     };
 
     window.addEventListener('focus', handleWakeUp);

@@ -9,6 +9,8 @@ import {
   logoutUser,
   ADMIN_EMAIL,
 } from '../services/authService';
+import { formatStudentDisplayName } from '../utils/studentNameFormatter';
+import { updateClassPresence } from '../services/classroomRealtimeService';
 import type { UserProfile } from '../types';
 
 export type AuthModalTab = 'login' | 'register' | 'forgot' | 'verify';
@@ -83,6 +85,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async () => {
+    if (user && userProfile?.classId && userProfile?.classStatus === 'approved') {
+      try {
+        await updateClassPresence({
+          classId: userProfile.classId,
+          uid: user.uid,
+          displayName: formatStudentDisplayName(userProfile.displayName, userProfile.email),
+          email: userProfile.email || user.email || '',
+          role: userProfile.role || 'aluno',
+          photoURL: userProfile.photoURL || user.photoURL || '',
+          isOnline: false,
+          force: true,
+        });
+      } catch (_) {}
+    }
     await logoutUser();
     setUser(null);
     setUserProfile(null);
@@ -109,7 +125,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setUserProfile({
             uid: currentUser.uid,
             email: currentUser.email || '',
-            displayName: currentUser.displayName || 'Aluno(a) SQLEditor',
+            displayName: isProf
+              ? currentUser.displayName || 'Professor(a) SQLEditor'
+              : formatStudentDisplayName(currentUser.displayName || '', currentUser.email || ''),
             role: isProf ? 'admin' : 'aluno',
             createdAt: new Date().toISOString(),
             emailVerified: currentUser.emailVerified,

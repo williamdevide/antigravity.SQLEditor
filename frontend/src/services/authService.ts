@@ -25,6 +25,7 @@ import { auth, db, googleProvider } from './firebase';
 import type { UserProfile, UserRole, UserStatus } from '../types';
 import { logSystemEvent } from './auditService';
 import { getClassByCode, requestJoinClass } from './classService';
+import { formatStudentDisplayName } from '../utils/studentNameFormatter';
 
 // E-mail oficial do Administrador / Professor com privilégios automáticos
 export const ADMIN_EMAIL = 'williamdevide@gmail.com';
@@ -74,10 +75,15 @@ function createFallbackProfile(
     status = 'pending_approval';
   }
 
+  const resolvedName =
+    extraData?.fullName ||
+    user.displayName ||
+    (role === 'professor' ? 'Professor(a) SQLEditor' : formatStudentDisplayName('', user.email || ''));
+
   return {
     uid: user.uid,
     email: user.email || '',
-    displayName: extraData?.fullName || user.displayName || (role === 'professor' ? 'Professor(a) SQLEditor' : 'Aluno(a) SQLEditor'),
+    displayName: resolvedName,
     role,
     status,
     course,
@@ -160,6 +166,19 @@ export async function syncUserProfile(
         return updated;
       }
 
+      // Auto-cura nomes genéricos como "Aluno(a) SQLEditor" no perfil existente usando o e-mail
+      const effectiveEmail = data.email || user.email || '';
+      if (data.role !== 'professor' && effectiveEmail) {
+        const cleaned = formatStudentDisplayName(data.displayName, effectiveEmail);
+        if (cleaned && cleaned !== (data.displayName || '').trim() && cleaned !== 'Aluno') {
+          const healed: UserProfile = { ...data, displayName: cleaned };
+          try {
+            await setDoc(userDocRef, { displayName: cleaned }, { merge: true });
+          } catch (_) {}
+          return healed;
+        }
+      }
+
       return data;
     }
 
@@ -179,13 +198,14 @@ export async function syncUserProfile(
 
     const turma = role === 'professor' ? '' : (effectiveExtraData?.turma || '');
 
-    // Novo perfil a ser gravado no Firestore (com truncagem segura compatível com firestore.rules)
+    // Novo perfil a ser gravado no Firestore (derivando nome legível pelo e-mail quando ausente)
     const safeCourse = (course || DEFAULT_COURSE).trim().slice(0, 100);
     const safeTurma = (turma || '').trim().slice(0, 100);
+    const rawCandidateName = (effectiveExtraData?.fullName || user.displayName || '').trim();
     const safeDisplayName = (
-      effectiveExtraData?.fullName ||
-      user.displayName ||
-      (role === 'professor' ? 'Professor(a) SQLEditor' : 'Aluno(a) SQLEditor')
+      role === 'professor'
+        ? rawCandidateName || 'Professor(a) SQLEditor'
+        : formatStudentDisplayName(rawCandidateName, user.email || '')
     )
       .trim()
       .slice(0, 100);
@@ -193,7 +213,7 @@ export async function syncUserProfile(
     const newProfile: UserProfile = {
       uid: user.uid,
       email: (user.email || '').trim().slice(0, 150),
-      displayName: safeDisplayName || 'Aluno(a) SQLEditor',
+      displayName: safeDisplayName || formatStudentDisplayName('', user.email || ''),
       role,
       status,
       course: safeCourse,

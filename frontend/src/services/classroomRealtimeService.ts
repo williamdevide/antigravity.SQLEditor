@@ -55,14 +55,16 @@ export async function updateClassPresence(params: {
   photoURL?: string;
   isOnline: boolean;
   activeView?: string;
+  force?: boolean;
 }): Promise<void> {
   if (!params.classId || !params.uid) return;
   const docId = `${params.classId}_${params.uid}`;
   const nowMs = Date.now();
   const prevWrite = lastPresenceWriteByKey.get(docId);
 
-  // Evita gravações redundantes em sequência quando o usuário já está marcado como online
+  // Evita gravações redundantes em sequência quando o usuário já está marcado como online (a menos que force=true)
   if (
+    !params.force &&
     params.isOnline === true &&
     prevWrite?.isOnline === true &&
     nowMs - prevWrite.atMs < PRESENCE_THROTTLE_MS
