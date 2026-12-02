@@ -4593,3 +4593,19 @@ agora vamos as mudanças necessárias:
    - Exibido card com barra horizontal (`role="progressbar"`), spinner, nome do aluno em correção no momento, fração (`done/total`) e percentual (`%`), já integrado ao escopo de contraste `.teacher-theme-scope`.
 2. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionado teste `10.7` validando a barra de progresso e o acompanhamento por aluno no lote.
+
+---
+
+### Prompt 56
+```text
+aonde exibe o resultado da correção, o objeto está quebrando. os botões tambem desalinhados e o excluir entrega destoou dos outros, melhore no geral e o resultado de cores de acordo com os valores alcançados (verde >= 70, amarelo >= 50, vermelho < 50)
+```
+
+**Ações Executadas:**
+1. **Regra Unificada de Cores por Faixa de Nota (`examAnalytics.ts`):**
+   - Criados `getGradeColorTier` e `getGradeBadgeClasses` aplicando **Verde** (`>= 70`), **Amarelo** (`>= 50` e `< 70`) e **Vermelho** (`< 50`) na tabela de entregas, no modal do aluno, no cabeçalho do `ExamGradingModal` e nos resultados/gráficos/PDF do `ExamResultsAnalyticsModal`.
+2. **Correção do Badge Quebrado e Alinhamento dos Botões (`TeacherPanelView.tsx`):**
+   - Badge de nota corrigido para `inline-flex items-center gap-1.5 whitespace-nowrap` (eliminando quebra de linha entre pontuação e `(Rascunho)`/✓).
+   - Título da entrega truncado (`max-w-[190px] truncate`) com tooltip; todos os botões de ação uniformizados com altura `h-7`, borda e alinhamento horizontal (`flex-nowrap`), incluindo pílula estilizada **`Excluir Entrega`** com ícone e rótulo padronizados.
+3. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionado teste `10.8` validando os limites `70`, `50` e `< 50` e o layout dos controles.

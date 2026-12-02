@@ -55,6 +55,7 @@ import {
   computeExamProcessStatus,
   buildExamBackupPackage,
   validateExamBackupPackage,
+  getGradeBadgeClasses,
 } from '../utils/examAnalytics';
 import {
   subscribeToClassPresence,
@@ -3563,43 +3564,49 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                     <React.Fragment key={grp.studentUid}>
                                       <tr className="hover:bg-[var(--bg-hover)] transition-colors">
                                         <td className="px-4 py-3">
-                                          <div className="font-semibold text-[var(--text-primary)]">
+                                          <div className="font-semibold text-[var(--text-primary)] whitespace-nowrap">
                                             {formatStudentDisplayName(sub.authorName, sub.authorEmail)}
                                           </div>
-                                          <div className="font-mono text-[10px] text-[var(--text-muted)]">{grp.studentEmail}</div>
+                                          <div className="font-mono text-[10px] text-[var(--text-muted)] truncate max-w-[220px]">
+                                            {grp.studentEmail}
+                                          </div>
                                         </td>
                                         <td className="px-4 py-3">
-                                          <div className="flex items-center gap-1.5 flex-wrap">
-                                            <span className="text-[var(--text-primary)] font-medium">{sub.title}</span>
-                                            <span className="px-1.5 py-0.2 rounded bg-purple-500/15 border border-purple-500/30 text-purple-300 text-[10px] font-mono font-bold">
-                                              v{sub.submissionVersion || 1} (Mais recente)
+                                          <div className="flex items-center gap-1.5 min-w-0">
+                                            <span
+                                              className="text-[var(--text-primary)] font-medium truncate max-w-[190px]"
+                                              title={sub.title}
+                                            >
+                                              {sub.title}
+                                            </span>
+                                            <span className="px-1.5 py-0.5 rounded bg-purple-500/15 border border-purple-500/30 text-purple-300 text-[10px] font-mono font-bold whitespace-nowrap shrink-0">
+                                              v{sub.submissionVersion || 1}
                                             </span>
                                           </div>
                                         </td>
-                                        <td className="px-4 py-3 text-[var(--text-muted)] font-mono text-[11px]">
+                                        <td className="px-4 py-3 text-[var(--text-muted)] font-mono text-[11px] whitespace-nowrap">
                                           {new Date(sub.submittedAt || sub.createdAt).toLocaleString('pt-BR')}
                                         </td>
-                                        <td className="px-4 py-3">
+                                        <td className="px-4 py-3 whitespace-nowrap">
                                           {graded ? (
                                             <span
-                                              className={`px-2 py-0.5 rounded-lg text-[11px] font-black border ${
-                                                sub.gradePublished
-                                                  ? Number(sub.grade) >= 60
-                                                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35'
-                                                    : 'bg-rose-500/15 text-rose-400 border-rose-500/35'
-                                                  : 'bg-amber-500/15 text-amber-300 border-amber-500/35'
-                                              }`}
+                                              className={`inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1 rounded-lg text-[11px] font-black border ${getGradeBadgeClasses(
+                                                Number(sub.grade)
+                                              )}`}
                                             >
-                                              {Number(sub.grade).toFixed(1)} / 100 {sub.gradePublished ? '✓' : '(rascunho)'}
+                                              <span>{Number(sub.grade).toFixed(1)} / 100</span>
+                                              <span className="text-[9.5px] font-bold opacity-85 uppercase tracking-tight">
+                                                {sub.gradePublished ? '✓' : 'Rascunho'}
+                                              </span>
                                             </span>
                                           ) : (
-                                            <span className="px-2 py-0.5 rounded-lg text-[10.5px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                            <span className="inline-flex items-center whitespace-nowrap px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35">
                                               Em correção
                                             </span>
                                           )}
                                         </td>
-                                        <td className="px-4 py-3 text-right">
-                                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                                          <div className="flex items-center justify-end gap-1.5 flex-nowrap">
                                             {grp.extras.length > 0 && (
                                               <button
                                                 type="button"
@@ -3609,18 +3616,18 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                     [grp.studentUid]: !prev[grp.studentUid],
                                                   }))
                                                 }
-                                                className="px-2.5 py-1 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 font-bold text-[11px] cursor-pointer flex items-center gap-1"
+                                                className="h-7 px-2.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 font-bold text-[11px] whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
                                               >
                                                 <span className="material-symbols-outlined text-[14px]">
                                                   {isExpanded ? 'expand_less' : 'history'}
                                                 </span>
-                                                <span>Entregas adicionais ({grp.extras.length})</span>
+                                                <span>Adicionais ({grp.extras.length})</span>
                                               </button>
                                             )}
                                             <button
                                               type="button"
                                               onClick={() => setViewingSubmission(sub)}
-                                              className={`px-3 py-1 rounded-xl text-white font-bold text-[11px] cursor-pointer shadow flex items-center gap-1.5 ${
+                                              className={`h-7 px-2.5 rounded-lg text-white font-bold text-[11px] whitespace-nowrap cursor-pointer shadow-sm inline-flex items-center gap-1 transition-colors ${
                                                 graded
                                                   ? 'bg-sky-600 hover:bg-sky-500'
                                                   : 'bg-purple-600 hover:bg-purple-500'
@@ -3646,7 +3653,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                   }
                                                 }}
                                                 title="Excluir apenas a correção (mantém a entrega SQL do aluno)"
-                                                className="px-2 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[11px] font-semibold cursor-pointer flex items-center gap-1 transition-colors"
+                                                className="h-7 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 text-[11px] font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
                                               >
                                                 <span className="material-symbols-outlined text-[14px]">ink_eraser</span>
                                                 <span>Excluir Correção</span>
@@ -3682,10 +3689,11 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                   showFeedback('error', 'Erro ao excluir: ' + (err?.message || 'Erro'));
                                                 }
                                               }}
-                                              title="Excluir entrega"
-                                              className="p-1 rounded-lg text-[var(--text-muted)] hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer transition-colors"
+                                              title="Excluir entrega do aluno"
+                                              className="h-7 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-500/35 text-[11px] font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
                                             >
-                                              <span className="material-symbols-outlined text-[16px]">delete</span>
+                                              <span className="material-symbols-outlined text-[14px]">delete</span>
+                                              <span>Excluir Entrega</span>
                                             </button>
                                           </div>
                                         </td>
@@ -3700,37 +3708,53 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                               key={extraSub.id}
                                               className="bg-[var(--bg-primary)]/60 hover:bg-[var(--bg-hover)] transition-colors"
                                             >
-                                              <td className="px-4 py-2.5 pl-8 text-[var(--text-muted)] text-[11px]">
+                                              <td className="px-4 py-2.5 pl-8 text-[var(--text-muted)] text-[11px] whitespace-nowrap">
                                                 ↳ Envio anterior
                                               </td>
                                               <td className="px-4 py-2.5">
-                                                <div className="flex items-center gap-1.5">
-                                                  <span className="text-[var(--text-secondary)] text-[11px]">
+                                                <div className="flex items-center gap-1.5 min-w-0">
+                                                  <span
+                                                    className="text-[var(--text-secondary)] text-[11px] truncate max-w-[190px]"
+                                                    title={extraSub.title}
+                                                  >
                                                     {extraSub.title}
                                                   </span>
-                                                  <span className="px-1.5 py-0.2 rounded bg-zinc-500/15 text-[var(--text-muted)] text-[10px] font-mono">
+                                                  <span className="px-1.5 py-0.5 rounded bg-zinc-500/15 text-[var(--text-muted)] text-[10px] font-mono whitespace-nowrap shrink-0">
                                                     v{extraSub.submissionVersion || 1}
                                                   </span>
                                                 </div>
                                               </td>
-                                              <td className="px-4 py-2.5 text-[var(--text-muted)] font-mono text-[10.5px]">
+                                              <td className="px-4 py-2.5 text-[var(--text-muted)] font-mono text-[10.5px] whitespace-nowrap">
                                                 {new Date(extraSub.submittedAt || extraSub.createdAt).toLocaleString('pt-BR')}
                                               </td>
-                                              <td className="px-4 py-2.5">
+                                              <td className="px-4 py-2.5 whitespace-nowrap">
                                                 {extraGraded ? (
-                                                  <span className="px-2 py-0.5 rounded-lg text-[10.5px] font-bold bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-secondary)]">
-                                                    {Number(extraSub.grade).toFixed(1)} / 100
+                                                  <span
+                                                    className={`inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-0.5 rounded-lg text-[10.5px] font-black border ${getGradeBadgeClasses(
+                                                      Number(extraSub.grade)
+                                                    )}`}
+                                                  >
+                                                    <span>{Number(extraSub.grade).toFixed(1)} / 100</span>
+                                                    <span className="text-[9px] font-bold opacity-85 uppercase">
+                                                      {extraSub.gradePublished ? '✓' : 'Rascunho'}
+                                                    </span>
                                                   </span>
                                                 ) : (
-                                                  <span className="text-[10.5px] text-amber-300 font-semibold">Em correção</span>
+                                                  <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-lg text-[10.5px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                                                    Em correção
+                                                  </span>
                                                 )}
                                               </td>
-                                              <td className="px-4 py-2.5 text-right">
-                                                <div className="flex items-center justify-end gap-1.5">
+                                              <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                                                <div className="flex items-center justify-end gap-1.5 flex-nowrap">
                                                   <button
                                                     type="button"
                                                     onClick={() => setViewingSubmission(extraSub)}
-                                                    className="px-2.5 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600 text-purple-300 hover:text-white border border-purple-500/30 font-bold text-[10.5px] cursor-pointer flex items-center gap-1 transition-colors"
+                                                    className={`h-7 px-2.5 rounded-lg font-bold text-[10.5px] whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors ${
+                                                      extraGraded
+                                                        ? 'bg-sky-600/20 hover:bg-sky-600 text-sky-300 hover:text-white border border-sky-500/35'
+                                                        : 'bg-purple-600/20 hover:bg-purple-600 text-purple-300 hover:text-white border border-purple-500/35'
+                                                    }`}
                                                   >
                                                     <span className="material-symbols-outlined text-[13px]">
                                                       {extraGraded ? 'edit_note' : 'grading'}
@@ -3746,9 +3770,10 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                         await handleClearSubmissionGrade(extraSub);
                                                       }}
                                                       title="Excluir apenas a correção"
-                                                      className="p-1 rounded-lg text-amber-300 hover:bg-amber-500/15 cursor-pointer transition-colors"
+                                                      className="h-7 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 text-[10.5px] font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
                                                     >
-                                                      <span className="material-symbols-outlined text-[14px]">ink_eraser</span>
+                                                      <span className="material-symbols-outlined text-[13px]">ink_eraser</span>
+                                                      <span>Excluir Correção</span>
                                                     </button>
                                                   )}
                                                   <button
@@ -3782,9 +3807,10 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                       }
                                                     }}
                                                     title="Excluir entrega anterior"
-                                                    className="p-1 rounded-lg text-[var(--text-muted)] hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer transition-colors"
+                                                    className="h-7 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-500/35 text-[10.5px] font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
                                                   >
-                                                    <span className="material-symbols-outlined text-[15px]">delete</span>
+                                                    <span className="material-symbols-outlined text-[13px]">delete</span>
+                                                    <span>Excluir Entrega</span>
                                                   </button>
                                                 </div>
                                               </td>
@@ -6085,11 +6111,15 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                         <div className="font-bold text-[var(--text-primary)] flex items-center gap-2">
                           <span>{proc.label}</span>
                           {isSubmissionGraded(sub) ? (
-                            <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10.5px] font-black">
+                            <span
+                              className={`inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-lg border text-[10.5px] font-black ${getGradeBadgeClasses(
+                                Number(sub.grade)
+                              )}`}
+                            >
                               {Number(sub.grade).toFixed(1)} / 100
                             </span>
                           ) : (
-                            <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10.5px] font-bold">
+                            <span className="inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/35 text-[10.5px] font-bold">
                               Em correção
                             </span>
                           )}

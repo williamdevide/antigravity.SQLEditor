@@ -683,6 +683,26 @@ await runTest('10.7 Corrigir Todas exibe barra de progresso visual (role="progre
   assert.ok(panelSrc.includes('currentStudentName'));
 });
 
+await runTest('10.8 getGradeColorTier aplica verde >= 70, amarelo >= 50 e vermelho < 50 sem quebra no badge', () => {
+  assert.equal(examAnalytics.getGradeColorTier(100), 'high');
+  assert.equal(examAnalytics.getGradeColorTier(70), 'high');
+  assert.equal(examAnalytics.getGradeColorTier(69.9), 'medium');
+  assert.equal(examAnalytics.getGradeColorTier(50), 'medium');
+  assert.equal(examAnalytics.getGradeColorTier(49.9), 'low');
+  assert.equal(examAnalytics.getGradeColorTier(0), 'low');
+
+  assert.ok(examAnalytics.getGradeBadgeClasses(85).includes('emerald'));
+  assert.ok(examAnalytics.getGradeBadgeClasses(55).includes('amber'));
+  assert.ok(examAnalytics.getGradeBadgeClasses(34.1).includes('rose'));
+
+  const panelSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'),
+    'utf8'
+  );
+  assert.ok(panelSrc.includes('getGradeBadgeClasses'));
+  assert.ok(panelSrc.includes('Excluir Entrega'));
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

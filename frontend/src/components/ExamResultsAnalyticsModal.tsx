@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   computeClassAcrossExamsAnalytics,
   computeExamAnalytics,
+  getGradeBadgeClasses,
+  getGradeColorTier,
   type ExamProcessForAnalytics,
 } from '../utils/examAnalytics';
 import { EXAM_AUDIT_ACTION_LABELS } from '../services/examAuditService';
@@ -97,11 +99,20 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
           })
           .join('');
 
+        const totalColor =
+          r.totalScore === null
+            ? '#d97706'
+            : r.totalScore >= 70
+            ? '#059669'
+            : r.totalScore >= 50
+            ? '#d97706'
+            : '#dc2626';
+
         const totalHtml = !r.delivered
           ? '<span style="color:#94a3b8;">Não entregou</span>'
           : !r.graded || r.totalScore === null
           ? '<span style="color:#d97706;font-weight:700;">Em correção</span>'
-          : `<strong style="color:${r.totalScore >= 60 ? '#059669' : '#dc2626'};">${r.totalScore.toFixed(1)} / 100</strong>`;
+          : `<strong style="color:${totalColor};">${r.totalScore.toFixed(1)} / 100</strong>`;
 
         const statusLabel = !r.delivered
           ? 'Sem entrega'
@@ -405,20 +416,18 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                           {row.studentEmail}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 text-center">
+                      <td className="px-3 py-2.5 text-center whitespace-nowrap">
                         {!row.delivered ? (
                           <span className="text-[11px] text-[var(--text-muted)]">—</span>
                         ) : !row.graded || row.totalScore === null ? (
-                          <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10.5px] font-bold">
+                          <span className="inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/35 text-[10.5px] font-bold">
                             Em correção
                           </span>
                         ) : (
                           <span
-                            className={`px-2 py-0.5 rounded-lg text-[11px] font-black border ${
-                              row.totalScore >= 60
-                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35'
-                                : 'bg-rose-500/15 text-rose-400 border-rose-500/35'
-                            }`}
+                            className={`inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-lg text-[11px] font-black border ${getGradeBadgeClasses(
+                              row.totalScore
+                            )}`}
                           >
                             {row.totalScore.toFixed(1)} / 100
                           </span>
@@ -624,13 +633,22 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                 <div className="space-y-2">
                   {analytics.rows.map((row) => {
                     const score = row.totalScore ?? 0;
+                    const tier = getGradeColorTier(score);
                     const barColor = !row.delivered
                       ? '#52525b'
                       : !row.graded
                       ? '#f59e0b'
-                      : score >= 60
+                      : tier === 'high'
                       ? '#10b981'
+                      : tier === 'medium'
+                      ? '#f59e0b'
                       : '#ef4444';
+                    const scoreTextColorClass =
+                      tier === 'high'
+                        ? 'text-emerald-400'
+                        : tier === 'medium'
+                        ? 'text-amber-300'
+                        : 'text-rose-400';
                     return (
                       <div key={row.studentUid} className="grid grid-cols-12 items-center gap-2 text-xs">
                         <div className="col-span-4 sm:col-span-3 truncate font-medium text-[var(--text-primary)]">
@@ -651,13 +669,13 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                             }}
                           />
                         </div>
-                        <div className="col-span-2 text-right font-mono font-bold text-[11px]">
+                        <div className="col-span-2 text-right font-mono font-bold text-[11px] whitespace-nowrap">
                           {!row.delivered ? (
                             <span className="text-[var(--text-muted)]">N/E</span>
                           ) : !row.graded ? (
                             <span className="text-amber-300">Pendente</span>
                           ) : (
-                            <span className={score >= 60 ? 'text-emerald-400' : 'text-rose-400'}>
+                            <span className={scoreTextColorClass}>
                               {score.toFixed(1)} pts
                             </span>
                           )}

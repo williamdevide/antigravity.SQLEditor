@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { autoGradeStudentSubmission } from '../services/autoGraderService';
 import { gradeExamSubmission } from '../services/scriptService';
 import { formatStudentDisplayName } from '../utils/studentNameFormatter';
+import { getGradeBadgeClasses } from '../utils/examAnalytics';
 import type { SavedScriptItem, AutoGradeDetails, AutoGradeQueryDetail } from '../types';
 
 interface ExamGradingModalProps {
@@ -212,11 +213,9 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
 
           <div className="flex items-center gap-2.5">
             <div
-              className={`px-3.5 py-1.5 rounded-2xl border font-black text-sm flex items-center gap-1.5 ${
-                numericGradePreview >= 60
-                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
-                  : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-              }`}
+              className={`px-3.5 py-1.5 rounded-2xl border font-black text-sm inline-flex items-center gap-1.5 whitespace-nowrap ${getGradeBadgeClasses(
+                numericGradePreview
+              )}`}
             >
               <span>{numericGradePreview.toFixed(1)}</span>
               <span className="text-[11px] font-semibold opacity-80">/ 100 pts</span>

@@ -81,6 +81,35 @@ export interface ExamProcessForAnalytics {
   }>;
 }
 
+export type GradeColorTier = 'high' | 'medium' | 'low';
+
+/**
+ * Classifica a nota (0–100) em faixas de cor:
+ * - >= 70: verde ('high')
+ * - >= 50 e < 70: amarelo ('medium')
+ * - < 50: vermelho ('low')
+ */
+export function getGradeColorTier(score: number): GradeColorTier {
+  const safe = Number.isFinite(score) ? score : 0;
+  if (safe >= 70) return 'high';
+  if (safe >= 50) return 'medium';
+  return 'low';
+}
+
+/**
+ * Retorna classes Tailwind padronizadas para badges de nota conforme a faixa (>=70, >=50, <50).
+ */
+export function getGradeBadgeClasses(score: number): string {
+  const tier = getGradeColorTier(score);
+  if (tier === 'high') {
+    return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35';
+  }
+  if (tier === 'medium') {
+    return 'bg-amber-500/15 text-amber-300 border-amber-500/35';
+  }
+  return 'bg-rose-500/15 text-rose-400 border-rose-500/35';
+}
+
 /**
  * Determina se uma entrega possui correção/nota atribuída (0..100).
  * Considera `null` e `undefined` como "não corrigida / em correção".
