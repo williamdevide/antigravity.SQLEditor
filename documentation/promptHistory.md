@@ -4610,3 +4610,19 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Adicionado filtro rápido na aba `Tabela de Notas` (`Todos` vs `Reprovados < 50 / Sem entrega`) para conferência antes de imprimir o PDF.
 3. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionado teste `10.9` cobrindo as fronteiras `< 50`, `50`, `>= 50`, sem entrega e em correção, além da checagem estática dos botões de exportação no modal.
+
+---
+
+### Prompt 58
+```text
+/agente-orquestrador /grill-me /goal na tela de correção individual ou editar correção, a cada questão quero que o objeto com a resposta do aluno e a resposta do gabarito oficial tenham a mesma altura
+```
+
+#### Resposta do `/grill-me`:
+- **Comportamento escolhido:** Altura igualada automaticamente ao maior conteúdo de cada questão (sem barra de rolagem vertical desnecessária, ambos crescem juntos linha a linha).
+
+**Ações Executadas:**
+1. **Simetria Automática por Questão (`frontend/src/components/ExamGradingModal.tsx`):**
+   - Aplicado `grid grid-cols-1 md:grid-cols-2 gap-3 items-stretch` no container de comparação de cada questão, com colunas `flex flex-col gap-1 min-w-0 h-full` e `<pre className="flex-1 m-0 ...">` sem `max-h-36` nem `overflow-y-auto`, garantindo altura idêntica entre "SQL do Aluno (sem comentários)" e "Gabarito Oficial (sem comentários)".
+2. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionado teste `10.10` validando `items-stretch`, `flex-col h-full`, `flex-1` nos dois `<pre>` e remoção de `max-h-36`.

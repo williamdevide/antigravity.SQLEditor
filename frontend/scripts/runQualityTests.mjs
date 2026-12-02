@@ -728,6 +728,23 @@ await runTest('10.9 filterFailedOrMissingRows seleciona nota < 50 e sem entrega,
   assert.ok(modalSrc.includes('PDF Reprovados (< 50)') || modalSrc.includes('PDF Reprovados (&lt; 50)'));
 });
 
+await runTest('10.10 ExamGradingModal iguala a altura entre SQL do Aluno e Gabarito Oficial sem truncamento max-h-36', () => {
+  const gradingSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/ExamGradingModal.tsx'),
+    'utf8'
+  );
+  assert.ok(!gradingSrc.includes('max-h-36'), 'Não deve limitar altura com max-h-36 na comparação');
+  const startIdx = gradingSrc.indexOf('items-stretch');
+  assert.ok(startIdx !== -1, 'Grid comparativo deve usar items-stretch');
+  const snippet = gradingSrc.slice(startIdx, startIdx + 1400);
+  assert.ok(snippet.includes('SQL do Aluno (sem comentários)'));
+  assert.ok(snippet.includes('Gabarito Oficial (sem comentários)'));
+  const colMatches = snippet.match(/flex flex-col gap-1 min-w-0 h-full/g) || [];
+  assert.ok(colMatches.length >= 2, 'Ambas as colunas devem usar flex-col h-full');
+  const preMatches = snippet.match(/<pre className="flex-1 /g) || [];
+  assert.ok(preMatches.length >= 2, 'Ambos os blocos <pre> devem esticar com flex-1');
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

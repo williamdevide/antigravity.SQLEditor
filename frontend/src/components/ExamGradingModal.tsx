@@ -440,22 +440,22 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                         </div>
                       </div>
 
-                      {/* Comparação lado a lado sem comentários */}
+                      {/* Comparação lado a lado sem comentários com altura automaticamente igualada */}
                       {(item.studentSqlClean !== undefined || item.expectedSqlClean) && (
-                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                          <div className="space-y-1">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-stretch">
+                          <div className="flex flex-col gap-1 min-w-0 h-full">
+                            <span className="block text-[10px] font-bold uppercase tracking-wider text-sky-300 shrink-0 leading-4">
                               SQL do Aluno (sem comentários)
                             </span>
-                            <pre className="p-2.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono text-[11px] text-[var(--text-primary)] whitespace-pre-wrap max-h-36 overflow-y-auto">
+                            <pre className="flex-1 m-0 p-2.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono text-[11px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words overflow-x-auto min-h-[3.25rem]">
                               {item.studentSqlClean || '-- (Sem resposta para esta questão)'}
                             </pre>
                           </div>
-                          <div className="space-y-1">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-purple-300">
+                          <div className="flex flex-col gap-1 min-w-0 h-full">
+                            <span className="block text-[10px] font-bold uppercase tracking-wider text-purple-300 shrink-0 leading-4">
                               Gabarito Oficial (sem comentários)
                             </span>
-                            <pre className="p-2.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono text-[11px] text-[var(--text-secondary)] whitespace-pre-wrap max-h-36 overflow-y-auto">
+                            <pre className="flex-1 m-0 p-2.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono text-[11px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words overflow-x-auto min-h-[3.25rem]">
                               {item.expectedSqlClean || '-- (Avaliação livre sem gabarito vinculado)'}
                             </pre>
                           </div>
