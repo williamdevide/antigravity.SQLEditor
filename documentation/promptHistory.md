@@ -4701,32 +4701,11 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
 
 ---
 
-### Prompt 62
-> `/grill-me /goal essa disposição dos botoões esta horrivel, alem de que existem botões com formatos diferentes. melhore muito`
+### Prompt 64
+> `deixe as faixas 0-29, 30-49, 50-69,70-100`
 
-**Decisões `/grill-me` aprovadas:**
-- **Disposição (A1):** 1 única linha horizontal limpa (`flex-nowrap`), agrupando `Nome + E-mail` na 1ª coluna (`Aluno`) e `Matrícula / Entrada` na 2ª coluna compacta para liberar largura útil na coluna `Ações`.
-- **Formato e Escopo (A1):** Todos os 5 botões (`Em correção`, `Corrigidas`, `Ver Tela`, `Ocorrências`, `Remover`) padronizados com `h-8`, `rounded-lg`, ícone + texto, `leading-none` e `whitespace-nowrap`, divisor vertical entre Avaliações e Sala/Gestão, e padronização dos botões `Aprovar Matrícula` e `Recusar` na aba de Solicitações Pendentes (`h-8` + ícones).
-
-**Resumo Técnico da Implementação:**
-1. **Tabela de Alunos Matriculados & Aba Pendentes (`frontend/src/components/TeacherPanelView.tsx`):**
-   - Cabeçalho reestruturado para 3 colunas (`Aluno`, `Matrícula / Entrada`, `Ações`), movendo o e-mail para baixo do nome do aluno com `truncate` e a data de entrada para baixo da matrícula.
-   - Padronização visual via `studentRowBtnBase` (`h-8`, `px-2.5`, `rounded-lg`, `inline-flex items-center justify-center gap-1.5 leading-none whitespace-nowrap shrink-0`) e `studentRowBadgeBase` (`h-4 min-w-[16px] rounded-full`).
-   - Inclusão de divisor vertical sutil entre `[Em correção, Corrigidas]` e `[Ver Tela, Ocorrências, Remover]`, ícone `person_remove` em `Remover`, correção de `py-0.2` para `py-0.5` nos badges de status e padronização `h-8` + ícone `close` em `Recusar` na aba de Pendentes.
+**Ações Executadas:**
+1. **Faixas de Rendimento (`frontend/src/utils/examAnalytics.ts`):**
+   - Atualizado `scoreBuckets` em `computeExamAnalytics` para as faixas `0 – 29` (`< 30`), `30 – 49` (`>= 30 && < 50`), `50 – 69` (`>= 50 && < 70`) e `70 – 100` (`>= 70`), sem lacunas para decimais e alinhado às cores de desempenho.
 2. **Testes (`frontend/scripts/runQualityTests.mjs`):**
-   - Adicionado teste `13.3` validando estrutura de colunas, classes uniformes `h-8`, `flex-nowrap`, ícones `person_remove`/`close` e ausência de `py-0.2`.
-
----
-
-### Prompt 63
-> `na tela de resultados graficos a nota total esta quebrando`
-
-**Diagnóstico & Ações Executadas:**
-1. **Identificação de Versão em Execução:**
-   - O print enviado exibia uma build anterior ao commit `6a8948b` (identificável pela nota `66.2` ainda verde e ausência do filtro `Reprovados < 50`), pois os commits mais recentes ainda estão apenas na branch `main` local aguardando `git push origin main` e redeploy.
-2. **Blindagem Completa na Tabela & PDF (`frontend/src/components/ExamResultsAnalyticsModal.tsx`):**
-   - Adicionadas `whitespace-nowrap min-w-[108px]` no cabeçalho e célula de **Nota Total**, além de `inline-flex items-center justify-center whitespace-nowrap shrink-0 tabular-nums` no badge da nota e em **Em correção**.
-   - Adicionadas `whitespace-nowrap` e `shrink-0` nas colunas/badges de **Situação** (`Não entregou`, `Em correção`, `Publicada`, `Rascunho`) e no botão **Ação** (`Editar Correção` / `Corrigir`).
-   - Aplicado `white-space:nowrap;` na célula de Nota Total e Status do HTML gerado para impressão/PDF.
-3. **Testes (`frontend/scripts/runQualityTests.mjs`):**
-   - Adicionado teste `13.4` validando a blindagem contra quebra de linha em `Nota Total`, `Situação`, `Ação` e PDF.
+   - Adicionado teste `13.5` validando os rótulos e contagem de fronteira das novas faixas no gráfico de rendimento da turma.

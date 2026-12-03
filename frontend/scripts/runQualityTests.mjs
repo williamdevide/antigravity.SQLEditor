@@ -1085,6 +1085,63 @@ await runTest('13.4 ExamResultsAnalyticsModal impede quebra de linha em Nota Tot
   assert.ok(analyticsModalSrc.includes('text-align:center;white-space:nowrap;'));
 });
 
+await runTest('13.5 computeExamAnalytics agrupa scoreBuckets nas faixas 0–29, 30–49, 50–69 e 70–100', () => {
+  const grades = [0, 29.5, 30, 49.9, 50, 69.9, 70, 100];
+  const members = grades.map((_, idx) => ({
+    id: `m${idx}`,
+    classId: 'c1',
+    classCode: 'ABC123',
+    className: 'Turma A',
+    studentUid: `u${idx}`,
+    studentName: `Aluno ${idx}`,
+    studentEmail: `aluno${idx}@senai.br`,
+    status: 'approved',
+    requestedAt: '2026-12-01T10:00:00Z',
+  }));
+  const studentGroups = grades.map((grade, idx) => ({
+    studentUid: `u${idx}`,
+    studentName: `Aluno ${idx}`,
+    studentEmail: `aluno${idx}@senai.br`,
+    extras: [],
+    latest: {
+      id: `s${idx}`,
+      title: 'Prova',
+      content: 'SELECT 1;',
+      authorUid: `u${idx}`,
+      authorName: `Aluno ${idx}`,
+      authorEmail: `aluno${idx}@senai.br`,
+      authorRole: 'aluno',
+      category: 'exam_submission',
+      classIds: ['c1'],
+      grade,
+      gradePublished: true,
+      createdAt: '2026-12-02T10:00:00Z',
+      updatedAt: '2026-12-02T10:00:00Z',
+    },
+  }));
+  const analytics = examAnalytics.computeExamAnalytics(
+    {
+      id: 'sess-buckets',
+      label: 'Avaliação Faixas',
+      status: 'ended',
+      startedAt: '2026-12-02T09:00:00Z',
+      maxScore: 100,
+      submissions: studentGroups.map((g) => g.latest),
+      studentGroups,
+    },
+    members
+  );
+  assert.deepEqual(
+    analytics.classSummary.scoreBuckets.map((b) => [b.label, b.count]),
+    [
+      ['0 – 29', 2],
+      ['30 – 49', 2],
+      ['50 – 69', 2],
+      ['70 – 100', 2],
+    ]
+  );
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

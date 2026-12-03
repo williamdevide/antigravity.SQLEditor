@@ -278,18 +278,18 @@ export function computeExamAnalytics(
     gradedScores.length > 0 ? Math.round((passCount / gradedScores.length) * 1000) / 10 : 0;
 
   const scoreBuckets = [
-    { label: '0 – 39', count: gradedScores.filter((s) => s < 40).length, color: '#ef4444' },
+    { label: '0 – 29', count: gradedScores.filter((s) => s < 30).length, color: '#ef4444' },
     {
-      label: '40 – 59',
-      count: gradedScores.filter((s) => s >= 40 && s < 60).length,
+      label: '30 – 49',
+      count: gradedScores.filter((s) => s >= 30 && s < 50).length,
+      color: '#f97316',
+    },
+    {
+      label: '50 – 69',
+      count: gradedScores.filter((s) => s >= 50 && s < 70).length,
       color: '#f59e0b',
     },
-    {
-      label: '60 – 79',
-      count: gradedScores.filter((s) => s >= 60 && s < 80).length,
-      color: '#0ea5e9',
-    },
-    { label: '80 – 100', count: gradedScores.filter((s) => s >= 80).length, color: '#10b981' },
+    { label: '70 – 100', count: gradedScores.filter((s) => s >= 70).length, color: '#10b981' },
   ];
 
   const questionStats: ExamQuestionAggregate[] = questionHeaders.map((qh, qIdx) => {
