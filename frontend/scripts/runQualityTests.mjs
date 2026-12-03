@@ -1052,6 +1052,27 @@ await runTest('13.2 AdminMonitoringView integra o simulador de consumo, horário
   assert.ok(simulatorSrc.includes('Comparativo de Custo: Spark vs Blaze'));
 });
 
+await runTest('13.3 Tabela de alunos organiza ações em linha única uniforme (h-8) com divisor e ícones em todos os botões', async () => {
+  const teacherSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'),
+    'utf8'
+  );
+  assert.ok(teacherSrc.includes('Matrícula / Entrada'));
+  assert.ok(
+    teacherSrc.includes('studentRowBtnBase') &&
+      teacherSrc.includes('h-8 px-2.5 rounded-lg border text-[11px] font-bold leading-none whitespace-nowrap inline-flex items-center justify-center gap-1.5')
+  );
+  assert.ok(teacherSrc.includes('inline-flex items-center justify-end gap-1.5 flex-nowrap'));
+  assert.ok(teacherSrc.includes('person_remove') && teacherSrc.includes('<span>Remover</span>'));
+  assert.ok(teacherSrc.includes('close') && teacherSrc.includes('<span>Recusar</span>'));
+
+  const membersStart = teacherSrc.indexOf('1. ABA DE MATRICULADOS');
+  const membersEnd = teacherSrc.indexOf('2. ABA DE SOLICITAÇÕES PENDENTES');
+  assert.ok(membersStart > 0 && membersEnd > membersStart);
+  const membersSection = teacherSrc.slice(membersStart, membersEnd);
+  assert.ok(!membersSection.includes('py-0.2'), 'Não deve haver classe inválida py-0.2 na tabela de alunos');
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

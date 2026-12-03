@@ -4766,10 +4766,8 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                         <thead className="bg-[var(--bg-primary)] text-[var(--text-secondary)] uppercase text-[10px] font-bold border-b border-[var(--border-color)]">
                           <tr>
                             <th className="px-4 py-3">Aluno</th>
-                            <th className="px-4 py-3">E-mail</th>
-                            <th className="px-4 py-3">Matrícula</th>
-                            <th className="px-4 py-3">Data de Entrada</th>
-                            <th className="px-4 py-3 text-right">Ação</th>
+                            <th className="px-4 py-3 whitespace-nowrap">Matrícula / Entrada</th>
+                            <th className="px-4 py-3 text-right whitespace-nowrap">Ações</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[var(--border-color)]">
@@ -4804,10 +4802,14 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                             const gradedEntries = studentLatestGroups.filter((e) =>
                               isSubmissionGraded(e.sub)
                             );
+                            const studentRowBtnBase =
+                              'h-8 px-2.5 rounded-lg border text-[11px] font-bold leading-none whitespace-nowrap inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0';
+                            const studentRowBadgeBase =
+                              'inline-flex items-center justify-center h-4 min-w-[16px] px-1 rounded-full text-[10px] font-black leading-none';
 
                             return (
                               <tr key={member.id} className="hover:bg-[var(--bg-hover)] transition-colors">
-                                <td className="px-4 py-3 font-semibold text-[var(--text-primary)]">
+                                <td className="px-4 py-3">
                                   <div className="flex items-center gap-2">
                                     <span
                                       className={`w-2.5 h-2.5 rounded-full shrink-0 ${
@@ -4817,35 +4819,43 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                       }`}
                                       title={pres?.isOnline ? 'Online agora no SQLEditor' : 'Offline'}
                                     />
-                                    <span>{getMemberDisplayName(member)}</span>
+                                    <span className="font-semibold text-xs text-[var(--text-primary)] truncate max-w-[240px]">
+                                      {getMemberDisplayName(member)}
+                                    </span>
                                     {live?.isFrozen && (
-                                      <span className="px-1.5 py-0.2 rounded bg-rose-500/15 text-rose-400 text-[9px] font-bold">
+                                      <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400 text-[9px] font-bold whitespace-nowrap">
                                         ❄️ Congelado
                                       </span>
                                     )}
                                     {studentAlerts.length > 0 && (
                                       <span
-                                        className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold animate-pulse"
+                                        className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold animate-pulse whitespace-nowrap"
                                         title={`${studentAlerts.length} alerta(s) anti-trapaça`}
                                       >
                                         ⚠️ {studentAlerts.length}
                                       </span>
                                     )}
                                   </div>
+                                  <div
+                                    className="pl-[18px] mt-0.5 text-[11px] font-mono text-[var(--text-secondary)] truncate max-w-[260px]"
+                                    title={member.studentEmail}
+                                  >
+                                    {member.studentEmail}
+                                  </div>
                                 </td>
-                                <td className="px-4 py-3 font-mono text-[var(--text-secondary)]">
-                                  {member.studentEmail}
+                                <td className="px-4 py-3 whitespace-nowrap">
+                                  <div className="font-mono text-[11px] text-[var(--text-secondary)]">
+                                    {member.studentRegistration || 'Sem matrícula'}
+                                  </div>
+                                  <div className="text-[10px] text-[var(--text-muted)] mt-0.5">
+                                    Entrada:{' '}
+                                    {member.approvedAt
+                                      ? new Date(member.approvedAt).toLocaleDateString('pt-BR')
+                                      : '---'}
+                                  </div>
                                 </td>
-                                <td className="px-4 py-3 font-mono text-[var(--text-muted)]">
-                                  {member.studentRegistration || '---'}
-                                </td>
-                                <td className="px-4 py-3 text-[var(--text-muted)]">
-                                  {member.approvedAt
-                                    ? new Date(member.approvedAt).toLocaleDateString('pt-BR')
-                                    : '---'}
-                                </td>
-                                <td className="px-4 py-3 text-right">
-                                  <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                                <td className="px-4 py-3 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center justify-end gap-1.5 flex-nowrap">
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -4861,16 +4871,18 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                         }
                                       }}
                                       title="Ver avaliações entregues por este aluno que estão em correção"
-                                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1 ${
+                                      className={`${studentRowBtnBase} ${
                                         inGradingEntries.length > 0
                                           ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/35'
                                           : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] border-[var(--border-color)]'
                                       }`}
                                     >
-                                      <span className="material-symbols-outlined text-[14px]">pending_actions</span>
+                                      <span className="material-symbols-outlined text-[15px] leading-none shrink-0">
+                                        pending_actions
+                                      </span>
                                       <span>Em correção</span>
                                       {inGradingEntries.length > 0 && (
-                                        <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-black text-[9px] font-black">
+                                        <span className={`${studentRowBadgeBase} bg-amber-500 text-black`}>
                                           {inGradingEntries.length}
                                         </span>
                                       )}
@@ -4887,20 +4899,27 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                         })
                                       }
                                       title="Ver lista de avaliações já corrigidas deste aluno"
-                                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1 ${
+                                      className={`${studentRowBtnBase} ${
                                         gradedEntries.length > 0
                                           ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border-emerald-500/35'
                                           : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] border-[var(--border-color)]'
                                       }`}
                                     >
-                                      <span className="material-symbols-outlined text-[14px]">task_alt</span>
+                                      <span className="material-symbols-outlined text-[15px] leading-none shrink-0">
+                                        task_alt
+                                      </span>
                                       <span>Corrigidas</span>
                                       {gradedEntries.length > 0 && (
-                                        <span className="px-1.5 py-0.2 rounded-full bg-emerald-500 text-black text-[9px] font-black">
+                                        <span className={`${studentRowBadgeBase} bg-emerald-500 text-black`}>
                                           {gradedEntries.length}
                                         </span>
                                       )}
                                     </button>
+
+                                    <span
+                                      aria-hidden="true"
+                                      className="w-px h-5 bg-[var(--border-color)] mx-0.5 shrink-0"
+                                    />
 
                                     <button
                                       type="button"
@@ -4912,9 +4931,11 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                         })
                                       }
                                       title="Ver tela e código SQL ao vivo do aluno para avaliação e nota"
-                                      className="px-2.5 py-1 rounded-lg bg-[#0288D1]/15 hover:bg-[#0288D1]/25 text-[#29B6F6] border border-[#0288D1]/35 text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1"
+                                      className={`${studentRowBtnBase} bg-[#0288D1]/15 hover:bg-[#0288D1]/25 text-[#29B6F6] border-[#0288D1]/35`}
                                     >
-                                      <span className="material-symbols-outlined text-[14px]">desktop_windows</span>
+                                      <span className="material-symbols-outlined text-[15px] leading-none shrink-0">
+                                        desktop_windows
+                                      </span>
                                       <span>Ver Tela</span>
                                     </button>
                                     <button
@@ -4936,7 +4957,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                           ? `Ocorrências na avaliação atual (${studentSessionAlerts.length}) • Total histórico (${studentAllAlerts.length})`
                                           : `Ver ocorrências anti-trapaça do aluno encapsuladas por avaliação (${studentAllAlerts.length} no histórico)`
                                       }
-                                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1 ${
+                                      className={`${studentRowBtnBase} ${
                                         studentAlerts.length > 0
                                           ? 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border-rose-500/40 animate-pulse'
                                           : studentAlertBadgeCount > 0
@@ -4944,11 +4965,13 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                           : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] border-[var(--border-color)]'
                                       }`}
                                     >
-                                      <span className="material-symbols-outlined text-[14px]">security</span>
+                                      <span className="material-symbols-outlined text-[15px] leading-none shrink-0">
+                                        security
+                                      </span>
                                       <span>Ocorrências</span>
                                       {studentAlertBadgeCount > 0 && (
                                         <span
-                                          className={`px-1.5 py-0.2 rounded-full text-[9px] font-black ${
+                                          className={`${studentRowBadgeBase} ${
                                             studentAlerts.length > 0
                                               ? 'bg-rose-500 text-white'
                                               : 'bg-amber-500/25 text-amber-200'
@@ -4961,9 +4984,13 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => handleRemoveStudent(member)}
-                                      className="px-2.5 py-1 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-500 border border-red-500/30 text-[11px] font-bold transition-colors cursor-pointer"
+                                      title="Remover aluno desta turma"
+                                      className={`${studentRowBtnBase} bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border-rose-500/35`}
                                     >
-                                      Remover
+                                      <span className="material-symbols-outlined text-[15px] leading-none shrink-0">
+                                        person_remove
+                                      </span>
+                                      <span>Remover</span>
                                     </button>
                                   </div>
                                 </td>
@@ -5016,21 +5043,26 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                             </p>
                           </div>
 
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <button
                               type="button"
                               onClick={() => handleApproveStudent(member)}
-                              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow flex items-center gap-1.5 transition-colors cursor-pointer"
+                              className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs leading-none whitespace-nowrap shadow inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                             >
-                              <span className="material-symbols-outlined text-[16px]">check</span>
+                              <span className="material-symbols-outlined text-[15px] leading-none shrink-0">
+                                check
+                              </span>
                               <span>Aprovar Matrícula</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => handleRemoveStudent(member)}
-                              className="px-3 py-1.5 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-500 border border-red-500/30 font-bold text-xs transition-colors cursor-pointer"
+                              className="h-8 px-3 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/35 font-bold text-xs leading-none whitespace-nowrap inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                             >
-                              Recusar
+                              <span className="material-symbols-outlined text-[15px] leading-none shrink-0">
+                                close
+                              </span>
+                              <span>Recusar</span>
                             </button>
                           </div>
                         </div>
