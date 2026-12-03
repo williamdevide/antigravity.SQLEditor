@@ -1,6 +1,7 @@
 import alasql from 'alasql';
 import { registerMySQLFunctions, preprocessSqlQuery } from './mysqlFunctions';
 import { parseSqlStatementsWithRanges } from './sqlStatementParser';
+import { extractExamQuestionPrompts } from '../utils/examPromptExtractor';
 import type {
   AutoGradeDetails,
   AutoGradeQueryDetail,
@@ -881,6 +882,12 @@ export function autoGradeStudentSubmission(params: {
     }
   });
 
+  const extractedPrompts = extractExamQuestionPrompts({
+    totalQuestions,
+    answerKeySql: params.answerKeySql,
+    studentSql: rawStud,
+  });
+
   const items: AutoGradeQueryDetail[] = expectedResults.map((exp, idx) => {
     const mappedIdx = pairedStudentIndex[idx];
     const act = mappedIdx !== undefined ? studentResults[mappedIdx] : undefined;
@@ -889,7 +896,7 @@ export function autoGradeStudentSubmission(params: {
         ? `pareado com instrução #${mappedIdx + 1}`
         : undefined;
 
-    return evaluateQuestionProportional(
+    const evaluated = evaluateQuestionProportional(
       `Questão #${idx + 1}`,
       exp,
       act,
@@ -897,6 +904,8 @@ export function autoGradeStudentSubmission(params: {
       matchNote,
       strictness
     );
+    const promptText = (extractedPrompts[idx] || '').trim();
+    return promptText ? { ...evaluated, promptText } : evaluated;
   });
 
   const passedQueries = items.filter((i) => i.status === 'correct' || i.passed).length;

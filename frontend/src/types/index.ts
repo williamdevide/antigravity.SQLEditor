@@ -301,6 +301,7 @@ export interface ExamSessionItem {
 
 export interface AutoGradeQueryDetail {
   label: string;
+  promptText?: string;
   passed: boolean;
   status?: 'correct' | 'partial' | 'wrong';
   maxPoints?: number;

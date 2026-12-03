@@ -76,6 +76,9 @@ const examBackupSeal = await import(
 const firebaseCostSimulator = await import(
   pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/firebaseCostSimulator.ts')).href
 );
+const examPromptExtractor = await import(
+  pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/examPromptExtractor.ts')).href
+);
 
 let passedCount = 0;
 let failedCount = 0;
@@ -1309,6 +1312,98 @@ await runTest('15.3 Painel de turmas ampliado (max-w-[1780px]) e tabela de entre
       teacherSrc.includes('Excluir Correção') &&
       teacherSrc.includes('Excluir Entrega')
   );
+});
+
+await runTest('16.1 examPromptExtractor extrai enunciados em múltiplos formatos e agrupa última entrega por avaliação', () => {
+  const sampleExamSql = `-- [SQLEDITOR-SEAL-V1] selo-criptografado
+-- Nome: Aluno Teste
+-- Turma: I1DEV-B
+
+-- Questão 1: Liste os procedimentos entre 150 e 500 ordenados por preço.
+SELECT nome_procedimento, preco FROM tb_procedimentos;
+
+-- 2) Liste pacientes fora de Ourinhos com telefone formatado.
+-- Atenção ao ORDER BY final.
+SELECT nome_paciente FROM tb_pacientes;
+
+/*
+ * Questão #3: Conte o total de consultas por especialidade.
+ */
+SELECT COUNT(*) FROM tb_consultas;
+
+-- Calcule a média dos exames realizados no mês.
+SELECT AVG(valor) FROM tb_exames;
+`;
+
+  const parsed = examPromptExtractor.parseQuestionPromptsFromSql(sampleExamSql, 4);
+  assert.equal(parsed.length, 4);
+  assert.ok(parsed[0].includes('Liste os procedimentos entre 150 e 500'));
+  assert.ok(parsed[1].includes('Liste pacientes fora de Ourinhos') && parsed[1].includes('ORDER BY final'));
+  assert.ok(parsed[2].includes('Conte o total de consultas'));
+  assert.ok(parsed[3].includes('Calcule a média dos exames'));
+  assert.ok(!parsed.some((p) => p.includes('SQLEDITOR-SEAL') || p.includes('Nome: Aluno')));
+
+  const cascaded = examPromptExtractor.extractExamQuestionPrompts({
+    totalQuestions: 3,
+    savedPrompts: ['', 'Enunciado já salvo #2', ''],
+    examTemplateSql: sampleExamSql,
+    studentSql: '-- Questão 3: Fallback do aluno',
+  });
+  assert.ok(cascaded[0].includes('Liste os procedimentos'));
+  assert.equal(cascaded[1], 'Enunciado já salvo #2');
+  assert.ok(cascaded[2].includes('Conte o total de consultas'));
+
+  const grouped = examPromptExtractor.groupLatestStudentSubmissions([
+    {
+      id: 'sub-old',
+      title: 'Prova P1',
+      examSessionId: 'sess-1',
+      submittedAt: '2026-12-02T10:00:00Z',
+      createdAt: '2026-12-02T10:00:00Z',
+    },
+    {
+      id: 'sub-new',
+      title: 'Prova P1',
+      examSessionId: 'sess-1',
+      submittedAt: '2026-12-02T11:00:00Z',
+      createdAt: '2026-12-02T11:00:00Z',
+    },
+    {
+      id: 'sub-tmp',
+      title: 'Backup Temp',
+      examSessionId: 'sess-1',
+      isTemporary: true,
+      submittedAt: '2026-12-02T12:00:00Z',
+      createdAt: '2026-12-02T12:00:00Z',
+    },
+  ]);
+  assert.equal(grouped.length, 1);
+  assert.equal(grouped[0].id, 'sub-new');
+});
+
+await runTest('16.2 Perfil do aluno possui aba Minhas Avaliações e StudentExamReviewModal somente leitura com enunciado', () => {
+  const profileSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/UserProfileView.tsx'),
+    'utf8'
+  );
+  const reviewSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/StudentExamReviewModal.tsx'),
+    'utf8'
+  );
+  const myClassSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/MyClassView.tsx'),
+    'utf8'
+  );
+
+  assert.ok(profileSrc.includes('Minhas Avaliações'));
+  assert.ok(profileSrc.includes('StudentExamReviewModal'));
+  assert.ok(profileSrc.includes('Em correção / Aguardando publicação'));
+  assert.ok(reviewSrc.includes('Enunciado da Questão'));
+  assert.ok(reviewSrc.includes('SQL do Aluno (sem comentários)'));
+  assert.ok(reviewSrc.includes('Gabarito Oficial (sem comentários)'));
+  assert.ok(reviewSrc.includes('Visualização somente leitura'));
+  assert.ok(!reviewSrc.includes('<input'), 'Modal do aluno não pode conter inputs editáveis de nota');
+  assert.ok(myClassSrc.includes('StudentExamReviewModal') && myClassSrc.includes('Ver Correção Completa'));
 });
 
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);

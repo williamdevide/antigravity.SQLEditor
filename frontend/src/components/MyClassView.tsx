@@ -5,7 +5,10 @@ import {
   getClassesByTeacher,
   getAllClasses,
 } from '../services/classService';
-import { getStudentExamSubmissions } from '../services/scriptService';
+import { getStudentExamSubmissions, getClassScripts } from '../services/scriptService';
+import { getGradeBadgeClasses } from '../utils/examAnalytics';
+import { findMatchingExamTemplateSql } from '../utils/examPromptExtractor';
+import { StudentExamReviewModal } from './StudentExamReviewModal';
 import {
   subscribeToClassPresence,
   subscribeToClassMessages,
@@ -94,6 +97,27 @@ export const MyClassView: React.FC<MyClassViewProps> = ({
   // Notas publicadas (visão do aluno)
   const [submissions, setSubmissions] = useState<SavedScriptItem[]>([]);
   const [isLoadingGrades, setIsLoadingGrades] = useState(false);
+  const [reviewingSubmission, setReviewingSubmission] = useState<SavedScriptItem | null>(null);
+  const [examTemplatesByClassId, setExamTemplatesByClassId] = useState<
+    Record<string, SavedScriptItem[]>
+  >({});
+
+  const handleOpenSubmissionReview = async (sub: SavedScriptItem) => {
+    if (!sub.gradePublished) return;
+    setReviewingSubmission(sub);
+    const cid = (sub.classIds || []).find((id) => id && id !== 'all') || classItem?.id;
+    if (cid && !examTemplatesByClassId[cid]) {
+      try {
+        const list = await getClassScripts(cid, 'exam');
+        setExamTemplatesByClassId((prev) => ({
+          ...prev,
+          [cid]: list.filter((item) => item.category === 'exam'),
+        }));
+      } catch {
+        // Fallback silencioso
+      }
+    }
+  };
 
   const chatEndRef = useRef<HTMLDivElement>(null);
 
@@ -859,16 +883,24 @@ export const MyClassView: React.FC<MyClassViewProps> = ({
                       </div>
 
                       {sub.gradePublished ? (
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span
-                            className={`px-3 py-1 rounded-xl text-sm font-black border ${
-                              (sub.grade ?? 0) >= 60
-                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40'
-                                : 'bg-rose-500/15 text-rose-400 border-rose-500/40'
-                            }`}
+                            className={`px-3 py-1 rounded-xl text-sm font-black border ${getGradeBadgeClasses(
+                              Number(sub.grade ?? 0)
+                            )}`}
                           >
                             Nota: {Number(sub.grade ?? 0).toFixed(1)} / 100
                           </span>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenSubmissionReview(sub)}
+                            className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-sm"
+                          >
+                            <span className="material-symbols-outlined text-[15px]">
+                              visibility
+                            </span>
+                            <span>Ver Correção Completa</span>
+                          </button>
                         </div>
                       ) : (
                         <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-400 border border-amber-500/30 text-[11px] font-semibold">
@@ -1441,6 +1473,20 @@ export const MyClassView: React.FC<MyClassViewProps> = ({
             </div>
           </form>
         </div>
+      )}
+
+      {reviewingSubmission && (
+        <StudentExamReviewModal
+          submission={reviewingSubmission}
+          examTemplateSql={(() => {
+            const cid =
+              (reviewingSubmission.classIds || []).find((id) => id && id !== 'all') ||
+              classItem?.id;
+            const list = cid ? examTemplatesByClassId[cid] || [] : [];
+            return findMatchingExamTemplateSql(reviewingSubmission, list);
+          })()}
+          onClose={() => setReviewingSubmission(null)}
+        />
       )}
     </div>
   );

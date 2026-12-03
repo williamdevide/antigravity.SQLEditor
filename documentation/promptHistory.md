@@ -4775,3 +4775,23 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Unificadas `Entrega Mais Recente` e `Data/Hora` na coluna **`Entrega / Data`**, compactado os paddings (`px-3 py-2.5`) e botões de ação (`h-7 px-2 text-[10.5px] leading-none`, `Adic. (N)`), mantendo `Editar Correção`, `Excluir Correção` e `Excluir Entrega` visíveis lado a lado sem corte horizontal.
 3. **Testes (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionado teste `15.3` validando a nova largura útil, grid assimétrico, coluna `Entrega / Data` e preservação dos rótulos de ação.
+
+---
+
+### Prompt 69
+> `/agente-orquestrador /grill-me /goal quero agora, que o aluno tenha uma opção para ver a correção da sua prova. pode ser uma tela super parecida com a tela de correção, mas ele só tem a opção de visualizar. só quero que além de exibir a questão, exiba tambe´m o enunciado, depois exibe todo o restantes que já tem, (sql do aluno, sql do gabarito, esperado, e os flags alcançados e não alcançados e parcialmente alcançados), uso exatamente o mesmo layout da imagem. agora para o aluno ver o resultado das suas provas, o aluno vai no seu perfil, ao lado de Meus Scripts Salvos terá uma opção Minhas Avaliações. ao clicar exibe a lista de avaliações e ao clicar na avaliação exibe a tela que te pedi`
+
+**Decisões `/grill-me` aprovadas:**
+- **Visibilidade (A1):** Aba `Minhas Avaliações` lista todas as entregas mais recentes do aluno, mas libera nota, gabarito oficial e detalhamento apenas quando `gradePublished === true` (pendentes/rascunho exibem `Em correção / Aguardando publicação`).
+- **Enunciado & Pontos de Acesso (A1):** Extração em cascata (`item.promptText` → script original `exam` da turma → comentários da entrega do aluno) com integração em **Perfil → `Minhas Avaliações`** (`UserProfileView.tsx`) e **`Minha Turma` → Notas** (`MyClassView.tsx`).
+
+**Ações Executadas:**
+1. **Extrator de Enunciados & Tipos (`examPromptExtractor.ts`, `types/index.ts`, `autoGraderService.ts`):**
+   - Criado `parseQuestionPromptsFromSql`, `extractExamQuestionPrompts`, `findMatchingExamTemplateSql` e `groupLatestStudentSubmissions`.
+   - Adicionado `promptText?: string` em `AutoGradeQueryDetail`, preenchido automaticamente durante a auto-correção.
+2. **Modal Somente Leitura (`frontend/src/components/StudentExamReviewModal.tsx`):**
+   - Reproduz fielmente o layout de correção questão a questão em modo estritamente somente leitura, exibindo bloco **`Enunciado da Questão`**, comparação lado a lado (`SQL do Aluno (sem comentários)` e `Gabarito Oficial (sem comentários)`), resumo `Esperado / Aluno` e todas as flags (`✓`, `⚠`, `✗`).
+3. **Perfil & Minha Turma (`UserProfileView.tsx`, `MyClassView.tsx`):**
+   - Adicionada aba **`Minhas Avaliações`** ao lado de `Meus Scripts Salvos` e botão **`Ver Correção Completa`** na aba de notas de `Minha Turma`.
+4. **Testes (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionados testes `16.1` e `16.2` cobrindo o extrator de enunciados, agrupamento por avaliação e proteção somente leitura.

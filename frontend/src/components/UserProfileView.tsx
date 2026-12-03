@@ -4,10 +4,19 @@ import { updateUserProfileData, updateCurrentUserPassword } from '../services/au
 import { getClassByCode, requestJoinClass } from '../services/classService';
 import {
   getUserSavedScripts,
+  getStudentExamSubmissions,
+  getClassScripts,
   updateScript,
   deleteScript,
   formatScriptFileName,
 } from '../services/scriptService';
+import { AUTO_GRADE_STRICTNESS_META } from '../services/autoGraderService';
+import { getGradeBadgeClasses } from '../utils/examAnalytics';
+import {
+  findMatchingExamTemplateSql,
+  groupLatestStudentSubmissions,
+} from '../utils/examPromptExtractor';
+import { StudentExamReviewModal } from './StudentExamReviewModal';
 import { getFirebaseErrorMessage } from '../services/firebase';
 import type { SavedScriptItem, SavedScriptCategory } from '../types';
 
@@ -47,7 +56,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   }
 
   // Navegação por Abas no Perfil
-  const [activeProfileTab, setActiveProfileTab] = useState<'details' | 'scripts'>('details');
+  const [activeProfileTab, setActiveProfileTab] = useState<'details' | 'scripts' | 'exams'>('details');
 
   // Campos Editáveis de Dados Pessoais
   const [displayName, setDisplayName] = useState('');
@@ -88,6 +97,14 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   const [editDesc, setEditDesc] = useState('');
   const [isUpdatingScript, setIsUpdatingScript] = useState(false);
 
+  // Minhas Avaliações (entregas e visualização de correção publicada)
+  const [studentExams, setStudentExams] = useState<SavedScriptItem[]>([]);
+  const [isLoadingExams, setIsLoadingExams] = useState(false);
+  const [reviewingExam, setReviewingExam] = useState<SavedScriptItem | null>(null);
+  const [examTemplatesByClassId, setExamTemplatesByClassId] = useState<
+    Record<string, SavedScriptItem[]>
+  >({});
+
   useEffect(() => {
     if (userProfile) {
       setDisplayName(userProfile.displayName || user?.displayName || '');
@@ -112,11 +129,55 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
     }
   };
 
+  const loadStudentExams = async () => {
+    if (!user) return;
+    try {
+      setIsLoadingExams(true);
+      const list = await getStudentExamSubmissions(user.uid);
+      setStudentExams(list);
+    } catch (err) {
+      console.warn('[UserProfileView] Erro ao carregar avaliações entregues:', err);
+    } finally {
+      setIsLoadingExams(false);
+    }
+  };
+
   useEffect(() => {
     if (activeProfileTab === 'scripts') {
       loadUserScripts();
+    } else if (activeProfileTab === 'exams') {
+      loadStudentExams();
     }
   }, [activeProfileTab]);
+
+  // Carrega resumo inicial das avaliações ao abrir o perfil para exibir contador na aba
+  useEffect(() => {
+    if (user?.uid) {
+      loadStudentExams();
+    }
+  }, [user?.uid]);
+
+  const latestStudentExams = React.useMemo(
+    () => groupLatestStudentSubmissions(studentExams),
+    [studentExams]
+  );
+
+  const handleOpenExamReview = async (sub: SavedScriptItem) => {
+    if (!sub.gradePublished) return;
+    setReviewingExam(sub);
+    const classId = (sub.classIds || []).find((id) => id && id !== 'all');
+    if (classId && !examTemplatesByClassId[classId]) {
+      try {
+        const classItems = await getClassScripts(classId, 'exam');
+        setExamTemplatesByClassId((prev) => ({
+          ...prev,
+          [classId]: classItems.filter((item) => item.category === 'exam'),
+        }));
+      } catch {
+        // Fallback silencioso usando savedPrompts/comentários do aluno
+      }
+    }
+  };
 
   const isGoogleAccount = user?.providerData.some((p) => p.providerId === 'google.com');
 
@@ -638,6 +699,24 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
             {savedScripts.length > 0 && (
               <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/20 font-mono">
                 {savedScripts.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            onClick={() => setActiveProfileTab('exams')}
+            type="button"
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
+              activeProfileTab === 'exams'
+                ? 'bg-[#FF6B00] text-black shadow'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[17px]">assignment_turned_in</span>
+            <span>Minhas Avaliações</span>
+            {latestStudentExams.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-black/20 font-mono">
+                {latestStudentExams.length}
               </span>
             )}
           </button>
@@ -1228,6 +1307,162 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
               </div>
             </div>
           </div>
+        )}
+
+        {/* CONTEÚDO DA ABA 3: MINHAS AVALIAÇÕES */}
+        {activeProfileTab === 'exams' && (
+          <div className="teacher-theme-scope bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-3xl p-6 sm:p-7 shadow-xl space-y-5 animate-fadeIn">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--border-color)]">
+              <div>
+                <h2 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
+                  <span className="material-symbols-outlined text-[#FF6B00]">
+                    assignment_turned_in
+                  </span>
+                  <span>Minhas Avaliações</span>
+                </h2>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Acompanhe suas avaliações entregues e clique em uma prova corrigida e publicada para visualizar sua correção completa
+                </p>
+              </div>
+
+              <button
+                onClick={loadStudentExams}
+                disabled={isLoadingExams}
+                type="button"
+                className="px-3 py-1.5 rounded-xl bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
+              >
+                <span className={`material-symbols-outlined text-[16px] ${isLoadingExams ? 'animate-spin' : ''}`}>
+                  refresh
+                </span>
+                <span>Atualizar</span>
+              </button>
+            </div>
+
+            {isLoadingExams ? (
+              <div className="p-10 text-center text-xs text-[var(--text-secondary)] space-y-2">
+                <span className="w-6 h-6 border-2 border-[#FF6B00] border-t-transparent rounded-full animate-spin inline-block" />
+                <p>Carregando suas avaliações...</p>
+              </div>
+            ) : latestStudentExams.length === 0 ? (
+              <div className="p-10 text-center bg-[var(--bg-primary)] border border-[var(--border-color)] rounded-2xl space-y-2">
+                <span className="material-symbols-outlined text-[38px] text-[var(--text-muted)]">
+                  quiz
+                </span>
+                <p className="text-xs font-bold text-[var(--text-primary)]">
+                  Nenhuma avaliação entregue até o momento.
+                </p>
+                <p className="text-[11px] text-[var(--text-secondary)] max-w-md mx-auto">
+                  Quando você realizar uma avaliação na turma e enviar suas respostas, ela aparecerá aqui com seu histórico e correção detalhada após publicação.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {latestStudentExams.map((sub) => {
+                  const isPublished = Boolean(sub.gradePublished);
+                  const numericGrade =
+                    typeof sub.grade === 'number' && Number.isFinite(sub.grade) ? sub.grade : 0;
+                  const strictnessMeta =
+                    AUTO_GRADE_STRICTNESS_META[sub.autoGradeDetails?.strictness || 'normal'];
+
+                  return (
+                    <div
+                      key={sub.id}
+                      onClick={() => {
+                        if (isPublished) handleOpenExamReview(sub);
+                      }}
+                      className={`p-4 rounded-2xl bg-[var(--bg-primary)] border transition-all space-y-2.5 ${
+                        isPublished
+                          ? 'border-[var(--border-color)] hover:border-purple-500/60 cursor-pointer shadow-sm'
+                          : 'border-amber-500/30 opacity-95'
+                      }`}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="text-sm font-bold text-[var(--text-primary)] truncate">
+                              {sub.examSessionLabel || sub.title}
+                            </h3>
+                            {sub.submissionVersion && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                                v{sub.submissionVersion}
+                              </span>
+                            )}
+                            {isPublished && sub.autoGradeDetails && (
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${strictnessMeta.badgeClass}`}
+                              >
+                                Critério: {strictnessMeta.label}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-[var(--text-secondary)] font-mono">
+                            Entregue em {new Date(sub.submittedAt || sub.createdAt).toLocaleString('pt-BR')}
+                            {isPublished && sub.autoGradeDetails
+                              ? ` • ✓ ${sub.autoGradeDetails.passedQueries}/${sub.autoGradeDetails.totalQueries} questão(ões) exata(s)`
+                              : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 flex-wrap shrink-0">
+                          {isPublished ? (
+                            <>
+                              <span
+                                className={`px-3 py-1 rounded-xl text-xs sm:text-sm font-black border tabular-nums ${getGradeBadgeClasses(
+                                  numericGrade
+                                )}`}
+                              >
+                                {numericGrade.toFixed(1)} / 100 pts
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenExamReview(sub);
+                                }}
+                                className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-sm"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">
+                                  visibility
+                                </span>
+                                <span>Ver Correção</span>
+                              </button>
+                            </>
+                          ) : (
+                            <span className="px-3 py-1 rounded-xl bg-amber-500/15 text-amber-300 border border-amber-500/35 text-xs font-bold inline-flex items-center gap-1.5">
+                              <span className="material-symbols-outlined text-[15px]">
+                                hourglass_top
+                              </span>
+                              <span>Em correção / Aguardando publicação</span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {isPublished && sub.teacherFeedback && (
+                        <p className="text-xs text-[var(--text-secondary)] line-clamp-2 pt-1.5 border-t border-[var(--border-color)]/60">
+                          <strong className="text-[var(--text-primary)]">Comentário:</strong>{' '}
+                          {sub.teacherFeedback}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* MODAL DE VISUALIZAÇÃO DE CORREÇÃO PELO ALUNO */}
+        {reviewingExam && (
+          <StudentExamReviewModal
+            submission={reviewingExam}
+            examTemplateSql={(() => {
+              const cid = (reviewingExam.classIds || []).find((id) => id && id !== 'all');
+              const list = cid ? examTemplatesByClassId[cid] || [] : [];
+              return findMatchingExamTemplateSql(reviewingExam, list);
+            })()}
+            onClose={() => setReviewingExam(null)}
+          />
         )}
 
         {/* MODAL DE EDIÇÃO DE METADADOS DO SCRIPT */}
