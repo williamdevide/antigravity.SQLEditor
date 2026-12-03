@@ -4,6 +4,8 @@ import {
   onSnapshot,
   query,
   where,
+  orderBy,
+  limit,
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { withFirestoreTimeout } from './firestoreUtils';
@@ -75,7 +77,7 @@ export async function logExamAuditEvent(params: {
 }
 
 /**
- * Escuta em tempo real todos os logs de operações com avaliações da turma selecionada.
+ * Escuta em tempo real os logs recentes de operações com avaliações da turma selecionada (limite de 120).
  */
 export function subscribeToClassExamLogs(
   classId: string,
@@ -86,19 +88,44 @@ export function subscribeToClassExamLogs(
     return () => {};
   }
 
-  const q = query(collection(db, 'exam_logs'), where('classId', '==', classId));
-  return onSnapshot(
-    q,
-    (snap) => {
-      trackFirestoreOp('read', Math.max(1, snap.size), 'exam_logs');
-      const list: ExamAuditLogItem[] = [];
-      snap.forEach((d) => {
-        list.push({ id: d.id, ...(d.data() as Omit<ExamAuditLogItem, 'id'>) });
-      });
-      callback(list.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || '')));
-    },
-    (err) => {
-      console.warn('[ExamAuditService] Erro ao escutar logs de avaliações:', err);
-    }
+  let activeUnsub: (() => void) | null = null;
+  let disposed = false;
+
+  const handleSnap = (snap: any) => {
+    trackFirestoreOp('read', Math.max(1, snap.size), 'exam_logs');
+    const list: ExamAuditLogItem[] = [];
+    snap.forEach((d: any) => {
+      list.push({ id: d.id, ...(d.data() as Omit<ExamAuditLogItem, 'id'>) });
+    });
+    callback(list.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || '')));
+  };
+
+  const startFallback = () => {
+    if (disposed) return;
+    const fallbackQ = query(collection(db, 'exam_logs'), where('classId', '==', classId));
+    activeUnsub = onSnapshot(fallbackQ, handleSnap, (err) => {
+      console.warn('[ExamAuditService] Erro ao escutar logs (fallback):', err);
+    });
+  };
+
+  const boundedQ = query(
+    collection(db, 'exam_logs'),
+    where('classId', '==', classId),
+    orderBy('timestamp', 'desc'),
+    limit(120)
   );
+
+  activeUnsub = onSnapshot(boundedQ, handleSnap, (err: any) => {
+    if (err?.code === 'failed-precondition') {
+      if (activeUnsub) activeUnsub();
+      startFallback();
+      return;
+    }
+    console.warn('[ExamAuditService] Erro ao escutar logs de avaliações:', err);
+  });
+
+  return () => {
+    disposed = true;
+    if (activeUnsub) activeUnsub();
+  };
 }

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CLIENT_TELEMETRY_FIRESTORE_FLUSH_ENABLED,
   FIREBASE_MONITOR_METADATA,
   fetchAdminMonitoringSnapshot,
   type AdminMonitoringSnapshot,
@@ -602,8 +603,9 @@ export const AdminMonitoringView: React.FC = () => {
   useEffect(() => {
     if (!autoRefresh) return;
     const id = window.setInterval(() => {
+      if (document.hidden) return;
       refreshMonitoring();
-    }, 60_000);
+    }, 120_000);
     return () => window.clearInterval(id);
   }, [autoRefresh, refreshMonitoring]);
 
@@ -835,7 +837,7 @@ export const AdminMonitoringView: React.FC = () => {
                 onChange={(e) => setAutoRefresh(e.target.checked)}
                 className="accent-purple-600 w-4 h-4"
               />
-              <span>Auto 60s</span>
+              <span>Auto 2m</span>
             </label>
 
             <button
@@ -1116,8 +1118,10 @@ export const AdminMonitoringView: React.FC = () => {
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {featureBreakdown.length === 0 ? (
-              <p className="text-xs text-[var(--text-secondary)] col-span-2">
-                Telemetria por módulo ativa: os detalhamentos por funcionalidade aparecem conforme o uso no navegador.
+              <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2.5 col-span-2">
+                {!CLIENT_TELEMETRY_FIRESTORE_FLUSH_ENABLED
+                  ? 'Modo Economia Ativo: gravações de telemetria por cliente desativadas (métricas 100% oficiais via Google Cloud Monitoring API v3 — 0 gravações extras no Firestore).'
+                  : 'Telemetria por módulo ativa: os detalhamentos por funcionalidade aparecem conforme o uso no navegador.'}
               </p>
             ) : (
               featureBreakdown.map(([feat, total]) => (

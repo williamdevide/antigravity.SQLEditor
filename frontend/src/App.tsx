@@ -293,6 +293,7 @@ export const App: React.FC = () => {
   const lastExamSessionIdRef = useRef<string | null>(null);
   const suppressExamExitAlertRef = useRef<boolean>(false);
   const isTriggeringExamReloadRef = useRef<boolean>(false);
+  const sentOfflineUnloadRef = useRef<boolean>(false);
   const [teacherClasses, setTeacherClasses] = useState<ClassItem[]>([]);
   const [savedScripts, setSavedScripts] = useState<SavedScriptItem[]>([]);
   const [deliveredExamScripts, setDeliveredExamScripts] = useState<SavedScriptItem[]>([]);
@@ -1762,22 +1763,30 @@ export const App: React.FC = () => {
     if (!user?.uid || classIdsList.length === 0) return;
 
     // Força registro online imediato ao entrar ou após recarregamento de avaliação
+    sentOfflineUnloadRef.current = false;
     sendPresenceHeartbeat(true, classIdsList, true);
-    // Mantém usuário logado como online continuamente com economia de cota (180s)
+    // Mantém usuário logado como online continuamente com economia de cota (180s), pausando se guia oculta fora de prova
     const interval = window.setInterval(() => {
+      if (document.hidden && !isExamModeActiveRef.current) return;
       sendPresenceHeartbeat(true, classIdsList);
     }, 180000);
 
     const handleWakeUp = () => {
+      if (document.visibilityState === 'hidden') return;
+      sentOfflineUnloadRef.current = false;
       sendPresenceHeartbeat(true, classIdsList);
     };
     const handleUnload = () => {
+      // Deduplica beforeunload + pagehide para gravar apenas 1 vez ao sair
+      if (sentOfflineUnloadRef.current) return;
       // Não marca como offline durante o reload automático disparado ao iniciar uma avaliação
       if (suppressExamExitAlertRef.current || isTriggeringExamReloadRef.current) return;
+      sentOfflineUnloadRef.current = true;
       sendPresenceHeartbeat(false, classIdsList, true);
     };
 
     window.addEventListener('focus', handleWakeUp);
+    window.addEventListener('pageshow', handleWakeUp);
     document.addEventListener('visibilitychange', handleWakeUp);
     window.addEventListener('beforeunload', handleUnload);
     window.addEventListener('pagehide', handleUnload);
@@ -1785,6 +1794,7 @@ export const App: React.FC = () => {
     return () => {
       window.clearInterval(interval);
       window.removeEventListener('focus', handleWakeUp);
+      window.removeEventListener('pageshow', handleWakeUp);
       document.removeEventListener('visibilitychange', handleWakeUp);
       window.removeEventListener('beforeunload', handleUnload);
       window.removeEventListener('pagehide', handleUnload);
@@ -2169,13 +2179,16 @@ export const App: React.FC = () => {
     onPageExitPersist: handlePersistPageExitAttempt,
   });
 
-  // 2.4 Congelamento remoto + Reabertura de Prova + Espelhamento ao vivo do Workspace do aluno
+  // 2.4 Congelamento remoto + Reabertura de Prova + Espelhamento ao vivo do Workspace do aluno (ativo apenas em Sala/Prova)
   useEffect(() => {
+    const classMode = activeClassroomMode || activeClassItem?.classroomMode || 'normal';
+    const shouldListenLiveState = classMode === 'exam' || classMode === 'classroom';
     if (
       !user ||
       userProfile?.role !== 'aluno' ||
       !userProfile?.classId ||
-      userProfile?.classStatus !== 'approved'
+      userProfile?.classStatus !== 'approved' ||
+      !shouldListenLiveState
     ) {
       setFrozenState({ isFrozen: false, message: '' });
       return;
@@ -2292,6 +2305,8 @@ export const App: React.FC = () => {
     userProfile?.classStatus,
     userProfile?.displayName,
     userProfile?.email,
+    activeClassroomMode,
+    activeClassItem?.classroomMode,
     getExamCompletedStorageKey,
   ]);
 

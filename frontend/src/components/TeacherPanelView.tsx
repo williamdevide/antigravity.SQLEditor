@@ -939,7 +939,6 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
     const unsubMsgs = subscribeToClassMessages(selectedClass.id, setClassMessages, {
       includeArchived: true,
     });
-    const unsubAlerts = subscribeToClassExamAlerts(selectedClass.id, setExamAlerts);
     const unsubSubs = subscribeToExamSubmissions(selectedClass.id, (list) => {
       setSubmissions(list);
       setIsLoadingSubmissions(false);
@@ -948,17 +947,45 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
       setExamSessions(list);
       setIsLoadingExamSessions(false);
     });
-    const unsubLogs = subscribeToClassExamLogs(selectedClass.id, setExamLogs);
 
     return () => {
       unsubPresence();
       unsubMsgs();
-      unsubAlerts();
       unsubSubs();
       unsubSessions();
-      unsubLogs();
     };
   }, [selectedClass?.id, user?.uid]);
+
+  // Assina alertas anti-trapaça sob demanda (apenas em avaliação ativa, aba Alertas ou monitorando aluno)
+  useEffect(() => {
+    const needsAlerts = Boolean(
+      selectedClass?.id &&
+        (selectedClass.classroomMode === 'exam' ||
+          activeResourcePanel === 'alerts' ||
+          Boolean(viewingStudentAlerts) ||
+          Boolean(monitoringStudent))
+    );
+    if (!needsAlerts || !selectedClass?.id) {
+      if (!selectedClass?.id) setExamAlerts([]);
+      return;
+    }
+    const unsubAlerts = subscribeToClassExamAlerts(selectedClass.id, setExamAlerts);
+    return () => {
+      unsubAlerts();
+    };
+  }, [selectedClass?.id, selectedClass?.classroomMode, activeResourcePanel, viewingStudentAlerts, monitoringStudent]);
+
+  // Assina logs de auditoria de prova apenas ao abrir o modal de Logs ou Resultados & PDF
+  useEffect(() => {
+    if (!selectedClass?.id || (!isExamLogsModalOpen && !analyticsSessionId)) {
+      if (!selectedClass?.id) setExamLogs([]);
+      return;
+    }
+    const unsubLogs = subscribeToClassExamLogs(selectedClass.id, setExamLogs);
+    return () => {
+      unsubLogs();
+    };
+  }, [selectedClass?.id, isExamLogsModalOpen, analyticsSessionId]);
 
   // Assina espelhamento ao vivo da turma apenas no Modo Avaliação ou quando monitorando um aluno em tela
   useEffect(() => {
@@ -3477,7 +3504,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                               className="px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer flex items-center gap-1.5"
                             >
                               <span className="material-symbols-outlined text-[15px]">history</span>
-                              <span>Logs ({examLogs.length})</span>
+                              <span>{examLogs.length > 0 ? `Logs (${examLogs.length})` : 'Logs'}</span>
                             </button>
 
                             <button

@@ -9,6 +9,8 @@ import {
   onSnapshot,
   query,
   where,
+  orderBy,
+  limit,
   arrayUnion,
   serverTimestamp,
   type WriteBatch,
@@ -16,6 +18,7 @@ import {
 import { db } from './firebase';
 import { withFirestoreTimeout } from './firestoreUtils';
 import { trackFirestoreOp } from './firestoreTelemetryService';
+import { createSubscriptionHub } from '../utils/firestoreCache';
 import {
   EXAM_ALERT_TYPE_LABELS,
   extractTimestampMs,
@@ -43,6 +46,19 @@ import type {
 
 const PRESENCE_THROTTLE_MS = 150000;
 const lastPresenceWriteByKey = new Map<string, { atMs: number; isOnline: boolean }>();
+
+type RawPresenceEntry = {
+  id: string;
+  docData: ClassPresenceItem;
+  rawLastSeenAt: unknown;
+};
+
+const presenceHub = createSubscriptionHub<{
+  rawItems: RawPresenceEntry[];
+  serverClockOffsetMs: number;
+}>(5_000);
+const messagesHub = createSubscriptionHub<ClassMessageItem[]>(5_000);
+const examAlertsHub = createSubscriptionHub<ExamAlertItem[]>(5_000);
 
 /**
  * Atualiza ou registra o status de presença online de um usuário na turma
@@ -110,7 +126,7 @@ export async function updateClassPresence(params: {
 }
 
 /**
- * Inscreve para ouvir a lista de presença em tempo real da turma
+ * Inscreve para ouvir a lista de presença em tempo real da turma (com multiplexação por turma).
  * Compensa eventuais diferenças de relógio entre máquinas do laboratório e o servidor Firestore.
  */
 export function subscribeToClassPresence(
@@ -123,11 +139,7 @@ export function subscribeToClassPresence(
     return () => {};
   }
 
-  let latestRawItems: Array<{
-    id: string;
-    docData: ClassPresenceItem;
-    rawLastSeenAt: unknown;
-  }> = [];
+  let latestRawItems: RawPresenceEntry[] = [];
   let serverClockOffsetMs = 0;
 
   const emitComputed = () => {
@@ -150,37 +162,47 @@ export function subscribeToClassPresence(
     callback(items);
   };
 
-  const q = query(collection(db, 'class_presence'), where('classId', '==', classId));
-  const unsub = onSnapshot(
-    q,
-    (snap) => {
-      trackFirestoreOp('read', Math.max(1, snap.docChanges().length || snap.size), 'presence');
-      const nextRaw: typeof latestRawItems = [];
-      snap.forEach((d) => {
-        const data = d.data({ serverTimestamps: 'estimate' }) as ClassPresenceItem;
-        // Calibra desvio entre relógio do servidor Firestore e relógio local do usuário
-        if (
-          currentUid &&
-          data.uid === currentUid &&
-          typeof data.clientUpdatedAtMs === 'number' &&
-          Number.isFinite(data.clientUpdatedAtMs)
-        ) {
-          const srvMs = extractTimestampMs(data.lastSeenAt);
-          if (srvMs !== null) {
-            serverClockOffsetMs = data.clientUpdatedAtMs - srvMs;
-          }
+  const unsubHub = presenceHub.subscribe(
+    classId,
+    (emit) => {
+      const q = query(collection(db, 'class_presence'), where('classId', '==', classId));
+      return onSnapshot(
+        q,
+        (snap) => {
+          trackFirestoreOp('read', Math.max(1, snap.docChanges().length || snap.size), 'presence');
+          const nextRaw: RawPresenceEntry[] = [];
+          let offset = serverClockOffsetMs;
+          snap.forEach((d) => {
+            const data = d.data({ serverTimestamps: 'estimate' }) as ClassPresenceItem;
+            // Calibra desvio entre relógio do servidor Firestore e relógio local do usuário
+            if (
+              currentUid &&
+              data.uid === currentUid &&
+              typeof data.clientUpdatedAtMs === 'number' &&
+              Number.isFinite(data.clientUpdatedAtMs)
+            ) {
+              const srvMs = extractTimestampMs(data.lastSeenAt);
+              if (srvMs !== null) {
+                offset = data.clientUpdatedAtMs - srvMs;
+              }
+            }
+            nextRaw.push({
+              id: d.id,
+              docData: data,
+              rawLastSeenAt: data.lastSeenAt,
+            });
+          });
+          emit({ rawItems: nextRaw, serverClockOffsetMs: offset });
+        },
+        (err) => {
+          console.warn('[ClassroomRealtime] Erro ao escutar presença da turma:', err);
         }
-        nextRaw.push({
-          id: d.id,
-          docData: data,
-          rawLastSeenAt: data.lastSeenAt,
-        });
-      });
-      latestRawItems = nextRaw;
-      emitComputed();
+      );
     },
-    (err) => {
-      console.warn('[ClassroomRealtime] Erro ao escutar presença da turma:', err);
+    (payload) => {
+      latestRawItems = payload.rawItems;
+      serverClockOffsetMs = payload.serverClockOffsetMs;
+      emitComputed();
     }
   );
 
@@ -188,7 +210,7 @@ export function subscribeToClassPresence(
 
   return () => {
     window.clearInterval(refreshTimer);
-    unsub();
+    unsubHub();
   };
 }
 
@@ -232,8 +254,8 @@ export async function sendClassMessage(params: {
 }
 
 /**
- * Escuta em tempo real todas as mensagens trafegadas na turma
- * (ordenação feita em memória por createdAt ascendente para evitar índice composto)
+ * Escuta em tempo real as mensagens recentes trafegadas na turma com multiplexação entre telas
+ * (limite de 150 mensagens recentes + fallback automático se o índice ainda estiver em criação).
  */
 export function subscribeToClassMessages(
   classId: string,
@@ -245,22 +267,54 @@ export function subscribeToClassMessages(
     return () => {};
   }
   const includeArchived = Boolean(options?.includeArchived);
-  const q = query(collection(db, 'class_messages'), where('classId', '==', classId));
-  return onSnapshot(
-    q,
-    (snap) => {
-      trackFirestoreOp('read', Math.max(1, snap.docChanges().length || snap.size), 'chat');
-      const msgs: ClassMessageItem[] = [];
-      snap.forEach((d) => {
-        const item = { id: d.id, ...(d.data() as Omit<ClassMessageItem, 'id'>) };
-        if (!includeArchived && item.archived) return;
-        msgs.push(item);
+
+  return messagesHub.subscribe(
+    classId,
+    (emit) => {
+      let activeUnsub: (() => void) | null = null;
+      let disposed = false;
+
+      const handleSnap = (snap: any) => {
+        trackFirestoreOp('read', Math.max(1, snap.docChanges().length || snap.size), 'chat');
+        const msgs: ClassMessageItem[] = [];
+        snap.forEach((d: any) => {
+          msgs.push({ id: d.id, ...(d.data() as Omit<ClassMessageItem, 'id'>) });
+        });
+        msgs.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+        emit(msgs);
+      };
+
+      const startFallback = () => {
+        if (disposed) return;
+        const fallbackQ = query(collection(db, 'class_messages'), where('classId', '==', classId));
+        activeUnsub = onSnapshot(fallbackQ, handleSnap, (err) => {
+          console.warn('[ClassroomRealtime] Erro ao escutar mensagens (fallback):', err);
+        });
+      };
+
+      const boundedQ = query(
+        collection(db, 'class_messages'),
+        where('classId', '==', classId),
+        orderBy('createdAt', 'desc'),
+        limit(150)
+      );
+
+      activeUnsub = onSnapshot(boundedQ, handleSnap, (err: any) => {
+        if (err?.code === 'failed-precondition') {
+          if (activeUnsub) activeUnsub();
+          startFallback();
+          return;
+        }
+        console.warn('[ClassroomRealtime] Erro ao escutar mensagens da turma:', err);
       });
-      msgs.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
-      callback(msgs);
+
+      return () => {
+        disposed = true;
+        if (activeUnsub) activeUnsub();
+      };
     },
-    (err) => {
-      console.warn('[ClassroomRealtime] Erro ao escutar mensagens da turma:', err);
+    (allMessages) => {
+      callback(includeArchived ? allMessages : allMessages.filter((m) => !m.archived));
     }
   );
 }
@@ -464,7 +518,7 @@ export async function reportExamAlert(params: {
 }
 
 /**
- * Professor escuta alertas anti-trapaça da turma em tempo real
+ * Professor escuta alertas anti-trapaça recentes da turma em tempo real (multiplexado + limite de 200)
  */
 export function subscribeToClassExamAlerts(
   classId: string,
@@ -474,21 +528,53 @@ export function subscribeToClassExamAlerts(
     callback([]);
     return () => {};
   }
-  const q = query(collection(db, 'exam_alerts'), where('classId', '==', classId));
-  return onSnapshot(
-    q,
-    (snap) => {
-      trackFirestoreOp('read', Math.max(1, snap.docChanges().length || snap.size), 'exam_alerts');
-      const list: ExamAlertItem[] = [];
-      snap.forEach((d) => {
-        list.push({ id: d.id, ...(d.data() as Omit<ExamAlertItem, 'id'>) });
+
+  return examAlertsHub.subscribe(
+    classId,
+    (emit) => {
+      let activeUnsub: (() => void) | null = null;
+      let disposed = false;
+
+      const handleSnap = (snap: any) => {
+        trackFirestoreOp('read', Math.max(1, snap.docChanges().length || snap.size), 'exam_alerts');
+        const list: ExamAlertItem[] = [];
+        snap.forEach((d: any) => {
+          list.push({ id: d.id, ...(d.data() as Omit<ExamAlertItem, 'id'>) });
+        });
+        list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        emit(list);
+      };
+
+      const startFallback = () => {
+        if (disposed) return;
+        const fallbackQ = query(collection(db, 'exam_alerts'), where('classId', '==', classId));
+        activeUnsub = onSnapshot(fallbackQ, handleSnap, (err) => {
+          console.warn('[ClassroomRealtime] Erro ao escutar alertas (fallback):', err);
+        });
+      };
+
+      const boundedQ = query(
+        collection(db, 'exam_alerts'),
+        where('classId', '==', classId),
+        orderBy('createdAt', 'desc'),
+        limit(200)
+      );
+
+      activeUnsub = onSnapshot(boundedQ, handleSnap, (err: any) => {
+        if (err?.code === 'failed-precondition') {
+          if (activeUnsub) activeUnsub();
+          startFallback();
+          return;
+        }
+        console.warn('[ClassroomRealtime] Erro ao escutar alertas anti-trapaça:', err);
       });
-      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      callback(list);
+
+      return () => {
+        disposed = true;
+        if (activeUnsub) activeUnsub();
+      };
     },
-    (err) => {
-      console.warn('[ClassroomRealtime] Erro ao escutar alertas anti-trapaça:', err);
-    }
+    callback
   );
 }
 

@@ -8,6 +8,7 @@ import {
   getUserProfile,
   reloadCurrentUser,
   logoutUser,
+  getPendingRegistrationData,
   ADMIN_EMAIL,
 } from '../services/authService';
 import { formatStudentDisplayName } from '../utils/studentNameFormatter';
@@ -108,7 +109,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     let unsubProfile: (() => void) | null = null;
 
-    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
       if (unsubProfile) {
         unsubProfile();
         unsubProfile = null;
@@ -116,46 +117,85 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       setUser(currentUser);
       if (currentUser) {
-        try {
-          const profile = await syncUserProfile(currentUser);
-          setUserProfile(profile);
-        } catch (err) {
-          console.warn('Falha ao sincronizar perfil do Firestore:', err);
-          // Fallback seguro caso Firestore esteja offline
-          const isProf = (currentUser.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase();
-          setUserProfile({
-            uid: currentUser.uid,
-            email: currentUser.email || '',
-            displayName: isProf
-              ? currentUser.displayName || 'Professor(a) SQLEditor'
-              : formatStudentDisplayName(currentUser.displayName || '', currentUser.email || ''),
-            role: isProf ? 'admin' : 'aluno',
-            createdAt: new Date().toISOString(),
-            emailVerified: currentUser.emailVerified,
-            providerId: currentUser.providerData[0]?.providerId || 'password',
-          });
-        }
+        let didInitialSync = false;
+        const isEmailAdmin =
+          (currentUser.email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
 
-        // Listener em tempo real para refletir admissão em turmas ou mudanças de perfil sem F5
+        // Assina o documento de perfil diretamente em tempo real (1 leitura única no boot em vez de getDoc + onSnapshot)
         unsubProfile = onSnapshot(
           doc(db, 'users', currentUser.uid),
-          (snap) => {
+          async (snap) => {
             trackFirestoreOp('read', 1, 'user_profile');
-            if (snap.exists()) {
-              setUserProfile({
+            try {
+              const hasPendingReg = Boolean(getPendingRegistrationData());
+              if (!snap.exists()) {
+                if (!didInitialSync) {
+                  didInitialSync = true;
+                  const created = await syncUserProfile(currentUser);
+                  setUserProfile(created);
+                }
+                setLoading(false);
+                return;
+              }
+
+              const data = {
                 uid: snap.id,
                 ...(snap.data() as Omit<UserProfile, 'uid'>),
-              });
+              } as UserProfile;
+
+              const needsAdminPromotion =
+                isEmailAdmin && (data.role !== 'admin' || data.status !== 'active');
+              const effectiveEmail = data.email || currentUser.email || '';
+              const cleanedName =
+                data.role !== 'professor' && effectiveEmail
+                  ? formatStudentDisplayName(data.displayName, effectiveEmail)
+                  : '';
+              const needsNameHeal = Boolean(
+                cleanedName &&
+                  cleanedName !== (data.displayName || '').trim() &&
+                  cleanedName !== 'Aluno'
+              );
+
+              if (!didInitialSync && (hasPendingReg || needsAdminPromotion || needsNameHeal)) {
+                didInitialSync = true;
+                const synced = await syncUserProfile(currentUser);
+                setUserProfile(synced);
+              } else {
+                setUserProfile(data);
+              }
+            } catch (err) {
+              console.warn('[AuthContext] Erro ao processar perfil do usuário:', err);
+            } finally {
+              setLoading(false);
             }
           },
-          (err) => {
+          async (err) => {
             console.warn('[AuthContext] Erro ao ouvir atualizações do perfil:', err);
+            try {
+              const synced = await syncUserProfile(currentUser);
+              setUserProfile(synced);
+            } catch {
+              // Fallback seguro caso Firestore esteja offline
+              setUserProfile({
+                uid: currentUser.uid,
+                email: currentUser.email || '',
+                displayName: isEmailAdmin
+                  ? currentUser.displayName || 'Professor(a) SQLEditor'
+                  : formatStudentDisplayName(currentUser.displayName || '', currentUser.email || ''),
+                role: isEmailAdmin ? 'admin' : 'aluno',
+                createdAt: new Date().toISOString(),
+                emailVerified: currentUser.emailVerified,
+                providerId: currentUser.providerData[0]?.providerId || 'password',
+              });
+            } finally {
+              setLoading(false);
+            }
           }
         );
       } else {
         setUserProfile(null);
+        setLoading(false);
       }
-      setLoading(false);
     });
 
     return () => {

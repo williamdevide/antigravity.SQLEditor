@@ -19,16 +19,52 @@ import {
 import { withFirestoreTimeout } from './firestoreUtils';
 import { trackFirestoreOp } from './firestoreTelemetryService';
 import { formatStudentDisplayName } from '../utils/studentNameFormatter';
+import { createTtlCache, createSubscriptionHub } from '../utils/firestoreCache';
 export { filterPersonalSavedScripts, computeDatabasesFingerprint } from '../utils/classroomHelpers';
 import type { SavedScriptItem, SavedScriptCategory, UserRole, AutoGradeDetails } from '../types';
 
 export const NORMAL_GLOBAL_CLASS_ID = 'normal_global';
 
+export const CLASS_MATERIAL_CATEGORIES: SavedScriptCategory[] = [
+  'class_database',
+  'example',
+  'exercise',
+  'solution',
+  'exam',
+];
+
 let normalGlobalCache: { items: SavedScriptItem[]; cachedAtMs: number } | null = null;
 const NORMAL_GLOBAL_CACHE_TTL_MS = 300_000; // 5 minutos
 
+const classScriptsCache = createTtlCache<SavedScriptItem[]>(180_000); // 3 minutos
+const globalAllClassScriptsCache = createTtlCache<SavedScriptItem[]>(300_000); // 5 minutos
+const userSavedScriptsCache = createTtlCache<SavedScriptItem[]>(120_000); // 2 minutos
+const teacherPublishedCache = createTtlCache<SavedScriptItem[]>(180_000); // 3 minutos
+const examSubmissionsHub = createSubscriptionHub<SavedScriptItem[]>(5_000);
+
 export function invalidateNormalGlobalCache(): void {
   normalGlobalCache = null;
+}
+
+/**
+ * Invalida os caches de scripts em memória após qualquer criação, edição ou exclusão.
+ */
+export function invalidateScriptCaches(scope?: { classId?: string; authorUid?: string }): void {
+  invalidateNormalGlobalCache();
+  globalAllClassScriptsCache.clear();
+  if (scope?.classId) {
+    classScriptsCache.invalidatePrefix(`${scope.classId}::`);
+    classScriptsCache.invalidatePrefix('__none__::');
+  } else {
+    classScriptsCache.clear();
+  }
+  if (scope?.authorUid) {
+    userSavedScriptsCache.invalidate(scope.authorUid);
+    teacherPublishedCache.invalidate(scope.authorUid);
+  } else {
+    userSavedScriptsCache.clear();
+    teacherPublishedCache.clear();
+  }
 }
 
 /**
@@ -124,7 +160,7 @@ export async function saveScript(
       'atualizar o script no perfil'
     );
     trackFirestoreOp('write', 1, 'scripts');
-    invalidateNormalGlobalCache();
+    invalidateScriptCaches({ authorUid: payload.authorUid });
     return {
       id: existingId,
       ...payload,
@@ -173,7 +209,7 @@ export async function saveScript(
     'salvar o script no perfil'
   );
   trackFirestoreOp('write', 1, 'scripts');
-  invalidateNormalGlobalCache();
+  invalidateScriptCaches({ authorUid: payload.authorUid });
   return {
     id: docRef.id,
     ...docPayload,
@@ -184,91 +220,211 @@ export async function saveScript(
 
 /**
  * Busca todos os scripts salvos pelo próprio usuário (exibidos no "Meu Perfil" e no menu "Carregar Scripts Salvos")
- * Ordenação em memória para não depender de índices compostos
+ * Utiliza cache em memória com TTL e deduplicação de requisições simultâneas.
  */
-export async function getUserSavedScripts(authorUid: string): Promise<SavedScriptItem[]> {
-  try {
-    const q = query(
-      collection(db, 'savedScripts'),
-      where('authorUid', '==', authorUid)
-    );
-    const snap = await getDocs(q);
-    const scripts: SavedScriptItem[] = [];
-    snap.forEach((d) => {
-      scripts.push({ id: d.id, ...(d.data() as Omit<SavedScriptItem, 'id'>) });
-    });
-    return scripts.sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
-  } catch (err) {
-    console.warn('[ScriptService] Erro ao buscar scripts salvos do usuário:', err);
-    return [];
-  }
+export async function getUserSavedScripts(
+  authorUid: string,
+  options?: { forceRefresh?: boolean }
+): Promise<SavedScriptItem[]> {
+  if (!authorUid) return [];
+  return userSavedScriptsCache.getOrFetch(
+    authorUid,
+    async () => {
+      try {
+        const q = query(
+          collection(db, 'savedScripts'),
+          where('authorUid', '==', authorUid)
+        );
+        const snap = await getDocs(q);
+        trackFirestoreOp('read', Math.max(1, snap.size), 'user_scripts');
+        const scripts: SavedScriptItem[] = [];
+        snap.forEach((d) => {
+          scripts.push({ id: d.id, ...(d.data() as Omit<SavedScriptItem, 'id'>) });
+        });
+        return scripts.sort((a, b) =>
+          (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+        );
+      } catch (err) {
+        console.warn('[ScriptService] Erro ao buscar scripts salvos do usuário:', err);
+        return [];
+      }
+    },
+    { forceRefresh: options?.forceRefresh }
+  );
 }
 
 /**
- * Busca os scripts de uma turma (ou globais com 'all') usando consulta filtrada no servidor
- * para evitar leitura integral da coleção em turmas com muitos alunos.
+ * Busca exclusivamente os materiais pedagógicos de uma turma (ou globais com 'all')
+ * filtrando por categoria no servidor para nunca baixar entregas de provas de alunos junto.
  */
 export async function getClassScripts(
   classId?: string,
-  category?: SavedScriptCategory
+  category?: SavedScriptCategory,
+  options?: { forceRefresh?: boolean }
 ): Promise<SavedScriptItem[]> {
-  try {
-    const scriptsRef = collection(db, 'savedScripts');
-    const q = classId
-      ? query(scriptsRef, where('classIds', 'array-contains-any', [classId, 'all']))
-      : category
-      ? query(scriptsRef, where('category', '==', category))
-      : query(scriptsRef);
+  const cacheKey = `${classId || '__none__'}::${category || '__materials__'}`;
 
-    const snap = await withFirestoreTimeout(
-      getDocs(q),
-      12000,
-      'carregar os materiais da turma'
-    );
-    trackFirestoreOp('read', Math.max(1, snap.size), 'class_scripts');
-    const scripts: SavedScriptItem[] = [];
+  return classScriptsCache.getOrFetch(
+    cacheKey,
+    async () => {
+      try {
+        const scriptsRef = collection(db, 'savedScripts');
 
-    snap.forEach((d) => {
-      const data = d.data() as Omit<SavedScriptItem, 'id'>;
-      // Não retorna backups temporários de alunos
-      if (data.isTemporary) return;
+        if (classId && category) {
+          try {
+            const qFiltered = query(
+              scriptsRef,
+              where('classIds', 'array-contains-any', [classId, 'all']),
+              where('category', '==', category)
+            );
+            const snap = await withFirestoreTimeout(
+              getDocs(qFiltered),
+              12000,
+              'carregar os materiais filtrados da turma'
+            );
+            trackFirestoreOp('read', Math.max(1, snap.size), 'class_scripts');
+            const list: SavedScriptItem[] = [];
+            snap.forEach((d) => {
+              const data = d.data() as Omit<SavedScriptItem, 'id'>;
+              if (!data.isTemporary && data.category === category) {
+                list.push({ id: d.id, ...data });
+              }
+            });
+            return list.sort((a, b) =>
+              (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+            );
+          } catch (err: any) {
+            if (err?.code !== 'failed-precondition') throw err;
+            // Fallback seguro caso o índice composto ainda esteja em criação no Firestore
+          }
+        }
 
-      // Filtro de categoria quando combinado com filtro de turma
-      if (category && data.category !== category) return;
+        if (classId && !category) {
+          try {
+            const classQ = query(
+              scriptsRef,
+              where('classIds', 'array-contains', classId),
+              where('category', 'in', CLASS_MATERIAL_CATEGORIES)
+            );
 
-      scripts.push({ id: d.id, ...data });
-    });
+            const [classSnap, globalAllList] = await Promise.all([
+              withFirestoreTimeout(getDocs(classQ), 12000, 'carregar os materiais da turma'),
+              globalAllClassScriptsCache.getOrFetch(
+                'all_materials',
+                async () => {
+                  const globalQ = query(
+                    scriptsRef,
+                    where('classIds', 'array-contains', 'all'),
+                    where('category', 'in', CLASS_MATERIAL_CATEGORIES)
+                  );
+                  const globalSnap = await withFirestoreTimeout(
+                    getDocs(globalQ),
+                    12000,
+                    'carregar os materiais compartilhados'
+                  );
+                  trackFirestoreOp('read', Math.max(1, globalSnap.size), 'class_scripts_global');
+                  const items: SavedScriptItem[] = [];
+                  globalSnap.forEach((d) => {
+                    const data = d.data() as Omit<SavedScriptItem, 'id'>;
+                    if (!data.isTemporary) {
+                      items.push({ id: d.id, ...data });
+                    }
+                  });
+                  return items;
+                },
+                { forceRefresh: options?.forceRefresh }
+              ),
+            ]);
 
-    return scripts.sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
-  } catch (err) {
-    console.warn('[ScriptService] Erro ao buscar scripts da turma:', err);
-    return [];
-  }
+            trackFirestoreOp('read', Math.max(1, classSnap.size), 'class_scripts');
+            const mergedMap = new Map<string, SavedScriptItem>();
+            globalAllList.forEach((item) => mergedMap.set(item.id, item));
+            classSnap.forEach((d) => {
+              const data = d.data() as Omit<SavedScriptItem, 'id'>;
+              if (!data.isTemporary) {
+                mergedMap.set(d.id, { id: d.id, ...data });
+              }
+            });
+
+            return Array.from(mergedMap.values()).sort((a, b) =>
+              (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+            );
+          } catch (err: any) {
+            if (err?.code !== 'failed-precondition') throw err;
+            // Fallback transparente se o índice composto ainda estiver em construção
+          }
+        }
+
+        const qFallback = classId
+          ? query(scriptsRef, where('classIds', 'array-contains-any', [classId, 'all']))
+          : category
+          ? query(scriptsRef, where('category', '==', category))
+          : query(scriptsRef);
+
+        const snap = await withFirestoreTimeout(
+          getDocs(qFallback),
+          12000,
+          'carregar os materiais da turma'
+        );
+        trackFirestoreOp('read', Math.max(1, snap.size), 'class_scripts');
+        const scripts: SavedScriptItem[] = [];
+
+        snap.forEach((d) => {
+          const data = d.data() as Omit<SavedScriptItem, 'id'>;
+          if (data.isTemporary) return;
+          if (category && data.category !== category) return;
+          if (!category && classId && !CLASS_MATERIAL_CATEGORIES.includes(data.category)) return;
+          scripts.push({ id: d.id, ...data });
+        });
+
+        return scripts.sort((a, b) =>
+          (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+        );
+      } catch (err) {
+        console.warn('[ScriptService] Erro ao buscar scripts da turma:', err);
+        return [];
+      }
+    },
+    { forceRefresh: options?.forceRefresh }
+  );
 }
 
 /**
  * Busca todos os scripts criados pelo professor/admin (para gestão na aba Materiais & Provas do Painel)
  */
-export async function getTeacherPublishedScripts(teacherUid: string): Promise<SavedScriptItem[]> {
-  try {
-    const q = query(
-      collection(db, 'savedScripts'),
-      where('authorUid', '==', teacherUid)
-    );
-    const snap = await getDocs(q);
-    const scripts: SavedScriptItem[] = [];
-    snap.forEach((d) => {
-      const data = d.data() as Omit<SavedScriptItem, 'id'>;
-      // Apenas scripts pedagógicos do professor (não entregas ou temporários)
-      if (['class_database', 'example', 'exercise', 'solution', 'exam'].includes(data.category)) {
-        scripts.push({ id: d.id, ...data });
+export async function getTeacherPublishedScripts(
+  teacherUid: string,
+  options?: { forceRefresh?: boolean }
+): Promise<SavedScriptItem[]> {
+  if (!teacherUid) return [];
+  return teacherPublishedCache.getOrFetch(
+    teacherUid,
+    async () => {
+      try {
+        const q = query(
+          collection(db, 'savedScripts'),
+          where('authorUid', '==', teacherUid)
+        );
+        const snap = await getDocs(q);
+        trackFirestoreOp('read', Math.max(1, snap.size), 'teacher_scripts');
+        const scripts: SavedScriptItem[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as Omit<SavedScriptItem, 'id'>;
+          // Apenas scripts pedagógicos do professor (não entregas ou temporários)
+          if (CLASS_MATERIAL_CATEGORIES.includes(data.category)) {
+            scripts.push({ id: d.id, ...data });
+          }
+        });
+        return scripts.sort((a, b) =>
+          (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+        );
+      } catch (err) {
+        console.warn('[ScriptService] Erro ao buscar scripts publicados do professor:', err);
+        return [];
       }
-    });
-    return scripts.sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
-  } catch (err) {
-    console.warn('[ScriptService] Erro ao buscar scripts publicados do professor:', err);
-    return [];
-  }
+    },
+    { forceRefresh: options?.forceRefresh }
+  );
 }
 
 /**
@@ -283,6 +439,8 @@ export async function updateScript(
     ...updates,
     updatedAt: new Date().toISOString(),
   });
+  trackFirestoreOp('write', 1, 'scripts');
+  invalidateScriptCaches();
 }
 
 /**
@@ -291,33 +449,52 @@ export async function updateScript(
 export async function deleteScript(id: string): Promise<void> {
   await deleteDoc(doc(db, 'savedScripts', id));
   trackFirestoreOp('delete', 1, 'scripts');
-  invalidateNormalGlobalCache();
+  invalidateScriptCaches();
 }
 
 /**
- * Remove todos os scripts marcados como temporários de um determinado usuário (limpeza pós-avaliação)
+ * Remove todos os scripts marcados como temporários de um determinado usuário em lote (limpeza pós-avaliação)
  */
 export async function deleteUserTemporaryScripts(authorUid: string): Promise<number> {
-  const scripts = await getUserSavedScripts(authorUid);
+  const scripts = await getUserSavedScripts(authorUid, { forceRefresh: true });
   const temps = scripts.filter((s) => s.isTemporary);
-  for (const t of temps) {
-    await deleteDoc(doc(db, 'savedScripts', t.id));
+  if (temps.length === 0) return 0;
+
+  const chunkSize = 400;
+  for (let i = 0; i < temps.length; i += chunkSize) {
+    const chunk = temps.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    chunk.forEach((t) => batch.delete(doc(db, 'savedScripts', t.id)));
+    await withFirestoreTimeout(batch.commit(), 12000, 'remover backups temporários');
   }
+  trackFirestoreOp('delete', temps.length, 'scripts');
+  invalidateScriptCaches({ authorUid });
   return temps.length;
 }
 
 /**
- * Converte os scripts temporários do usuário em scripts permanentes
+ * Converte os scripts temporários do usuário em scripts permanentes em lote
  */
 export async function keepUserTemporaryScripts(authorUid: string): Promise<number> {
-  const scripts = await getUserSavedScripts(authorUid);
+  const scripts = await getUserSavedScripts(authorUid, { forceRefresh: true });
   const temps = scripts.filter((s) => s.isTemporary);
-  for (const t of temps) {
-    await updateDoc(doc(db, 'savedScripts', t.id), {
-      isTemporary: false,
-      updatedAt: new Date().toISOString(),
-    });
+  if (temps.length === 0) return 0;
+
+  const now = new Date().toISOString();
+  const chunkSize = 400;
+  for (let i = 0; i < temps.length; i += chunkSize) {
+    const chunk = temps.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    chunk.forEach((t) =>
+      batch.update(doc(db, 'savedScripts', t.id), {
+        isTemporary: false,
+        updatedAt: now,
+      })
+    );
+    await withFirestoreTimeout(batch.commit(), 12000, 'manter scripts temporários');
   }
+  trackFirestoreOp('write', temps.length, 'scripts');
+  invalidateScriptCaches({ authorUid });
   return temps.length;
 }
 
@@ -430,6 +607,7 @@ export async function submitExam(params: {
     'entregar a avaliação'
   );
   trackFirestoreOp('write', 1, 'exam_submission');
+  invalidateScriptCaches({ authorUid: params.studentUid });
   return {
     id: docRef.id,
     ...(payload as Omit<SavedScriptItem, 'id'>),
@@ -442,15 +620,31 @@ export async function submitExam(params: {
 export async function getExamSubmissions(classId: string): Promise<SavedScriptItem[]> {
   if (!classId) return [];
   try {
-    const q = query(
-      collection(db, 'savedScripts'),
-      where('classIds', 'array-contains', classId)
-    );
-    const snap = await withFirestoreTimeout(
-      getDocs(q),
-      12000,
-      'buscar entregas de avaliações'
-    );
+    let snap;
+    try {
+      const qFiltered = query(
+        collection(db, 'savedScripts'),
+        where('classIds', 'array-contains', classId),
+        where('category', '==', 'exam_submission')
+      );
+      snap = await withFirestoreTimeout(
+        getDocs(qFiltered),
+        12000,
+        'buscar entregas de avaliações'
+      );
+    } catch (err: any) {
+      if (err?.code !== 'failed-precondition') throw err;
+      const qFallback = query(
+        collection(db, 'savedScripts'),
+        where('classIds', 'array-contains', classId)
+      );
+      snap = await withFirestoreTimeout(
+        getDocs(qFallback),
+        12000,
+        'buscar entregas de avaliações'
+      );
+    }
+    trackFirestoreOp('read', Math.max(1, snap.size), 'exam_submissions');
     const submissions: SavedScriptItem[] = [];
     snap.forEach((d) => {
       const data = d.data() as Omit<SavedScriptItem, 'id'>;
@@ -493,6 +687,8 @@ export async function gradeExamSubmission(
     updateData.autoGradeDetails = JSON.parse(JSON.stringify(payload.autoGradeDetails));
   }
   await updateDoc(scriptRef, updateData);
+  trackFirestoreOp('write', 1, 'exam_grading');
+  invalidateScriptCaches();
 }
 
 /**
@@ -767,20 +963,27 @@ export async function copyNormalMaterialsToClass(params: {
 }
 
 /**
- * Exclui vários materiais em lote no Firestore e retorna a quantidade removida.
+ * Exclui vários materiais em lote (writeBatch) no Firestore e retorna a quantidade removida.
  */
 export async function deleteScriptsBatch(ids: string[]): Promise<number> {
-  let deleted = 0;
-  for (const id of ids) {
-    await deleteScript(id);
-    deleted++;
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+
+  const chunkSize = 400;
+  for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+    const chunk = uniqueIds.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    chunk.forEach((id) => batch.delete(doc(db, 'savedScripts', id)));
+    await withFirestoreTimeout(batch.commit(), 12000, 'excluir materiais em lote');
   }
-  return deleted;
+  trackFirestoreOp('delete', uniqueIds.length, 'scripts');
+  invalidateScriptCaches();
+  return uniqueIds.length;
 }
 
 /**
- * Escuta em tempo real (onSnapshot) todas as entregas de avaliação da turma.
- * Atualiza instantaneamente a lista e contadores quando um aluno envia uma prova.
+ * Escuta em tempo real (onSnapshot) todas as entregas de avaliação da turma,
+ * compartilhando um único listener por turma e filtrando por categoria no servidor.
  */
 export function subscribeToExamSubmissions(
   classId: string,
@@ -791,30 +994,60 @@ export function subscribeToExamSubmissions(
     return () => {};
   }
 
-  const q = query(
-    collection(db, 'savedScripts'),
-    where('classIds', 'array-contains', classId)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      trackFirestoreOp('read', Math.max(1, snap.docChanges().length || snap.size), 'exam_submissions');
-      const submissions: SavedScriptItem[] = [];
-      snap.forEach((d) => {
-        const data = d.data() as Omit<SavedScriptItem, 'id'>;
-        if (data.category === 'exam_submission' && !data.isTemporary) {
-          submissions.push({ id: d.id, ...data });
-        }
-      });
-      callback(
-        submissions.sort((a, b) =>
-          (b.submittedAt || b.createdAt || '').localeCompare(a.submittedAt || a.createdAt || '')
-        )
+  return examSubmissionsHub.subscribe(
+    classId,
+    (emit) => {
+      let activeUnsub: (() => void) | null = null;
+      let disposed = false;
+
+      const handleSnap = (snap: any) => {
+        trackFirestoreOp('read', Math.max(1, snap.docChanges().length || snap.size), 'exam_submissions');
+        const submissions: SavedScriptItem[] = [];
+        snap.forEach((d: any) => {
+          const data = d.data() as Omit<SavedScriptItem, 'id'>;
+          if (data.category === 'exam_submission' && !data.isTemporary) {
+            submissions.push({ id: d.id, ...data });
+          }
+        });
+        emit(
+          submissions.sort((a, b) =>
+            (b.submittedAt || b.createdAt || '').localeCompare(a.submittedAt || a.createdAt || '')
+          )
+        );
+      };
+
+      const startFallback = () => {
+        if (disposed) return;
+        const fallbackQ = query(
+          collection(db, 'savedScripts'),
+          where('classIds', 'array-contains', classId)
+        );
+        activeUnsub = onSnapshot(fallbackQ, handleSnap, (err) => {
+          console.warn('[ScriptService] Erro no listener fallback de entregas:', err);
+        });
+      };
+
+      const filteredQ = query(
+        collection(db, 'savedScripts'),
+        where('classIds', 'array-contains', classId),
+        where('category', '==', 'exam_submission')
       );
+
+      activeUnsub = onSnapshot(filteredQ, handleSnap, (err: any) => {
+        if (err?.code === 'failed-precondition') {
+          if (activeUnsub) activeUnsub();
+          startFallback();
+          return;
+        }
+        console.warn('[ScriptService] Erro no listener de entregas em tempo real:', err);
+      });
+
+      return () => {
+        disposed = true;
+        if (activeUnsub) activeUnsub();
+      };
     },
-    (err) => {
-      console.warn('[ScriptService] Erro no listener de entregas em tempo real:', err);
-    }
+    callback
   );
 }
 
@@ -837,6 +1070,8 @@ export async function clearExamSubmissionGrade(submissionId: string): Promise<vo
     10000,
     'excluir correção da entrega'
   );
+  trackFirestoreOp('write', 1, 'exam_grading');
+  invalidateScriptCaches();
 }
 
 /**
@@ -863,6 +1098,8 @@ export async function publishExamGradesBatch(submissionIds: string[]): Promise<n
     published += chunk.length;
   }
 
+  trackFirestoreOp('write', published, 'exam_grading');
+  invalidateScriptCaches();
   return published;
 }
 
@@ -962,6 +1199,7 @@ export async function createManualExamSubmission(params: {
     'inserir entrega manual'
   );
   trackFirestoreOp('write', 1, 'exam_submission');
+  invalidateScriptCaches({ authorUid: params.studentUid });
   return {
     id: docRef.id,
     ...(payload as Omit<SavedScriptItem, 'id'>),

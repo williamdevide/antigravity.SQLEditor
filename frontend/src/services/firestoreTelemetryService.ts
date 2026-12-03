@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   increment,
@@ -11,6 +12,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { auth, db } from './firebase';
+import { createTtlCache } from '../utils/firestoreCache';
 import type {
   ClassItem,
   ClassPresenceItem,
@@ -54,12 +56,21 @@ interface PendingTelemetryBuffer {
   byFeature: Record<string, number>;
 }
 
-const FLUSH_INTERVAL_MS = 180_000; // 3 minutos — custo mínimo (< 0,2% da cota)
+// Como as métricas globais agora vêm 100% oficiais do Cloud Monitoring API v3, desativa gravações periódicas dos clientes em system_metrics_daily
+export const CLIENT_TELEMETRY_FIRESTORE_FLUSH_ENABLED = false;
+
+const FLUSH_INTERVAL_MS = 180_000; // Mantido para uso eventual caso CLIENT_TELEMETRY_FIRESTORE_FLUSH_ENABLED seja reativado
 const RATE_WINDOW_MS = 60_000;
 const recentOpsLog: Array<{ ts: number; op: FirestoreOpType; count: number }> = [];
 let pendingBuffer: PendingTelemetryBuffer | null = null;
 let flushTimerStarted = false;
 let isFlushing = false;
+
+const userCountsCache = createTtlCache<{
+  total: number;
+  students: number;
+  teachers: number;
+}>(300_000); // 5 minutos — usa getCountFromServer em vez de baixar todos os docs de users
 
 const sessionTotals = {
   reads: 0,
@@ -142,6 +153,7 @@ export function getPendingTelemetryTotals() {
 }
 
 function startTelemetryLifecycleOnce() {
+  if (!CLIENT_TELEMETRY_FIRESTORE_FLUSH_ENABLED) return;
   if (flushTimerStarted || typeof window === 'undefined') return;
   flushTimerStarted = true;
 
@@ -206,6 +218,7 @@ export function trackFirestoreOp(
  * Persiste o lote pendente no documento agregado diário `system_metrics_daily/{YYYY-MM-DD}`.
  */
 export async function flushTelemetryBuffer(): Promise<boolean> {
+  if (!CLIENT_TELEMETRY_FIRESTORE_FLUSH_ENABLED) return false;
   if (isFlushing || !pendingBuffer) return false;
   if (!auth.currentUser) return false;
 
@@ -426,50 +439,109 @@ async function fetchOfficialMetricsFromCloudFunction(): Promise<{
   }
 }
 
+async function fetchUserRoleCountsOptimized(): Promise<{
+  total: number;
+  students: number;
+  teachers: number;
+}> {
+  return userCountsCache.getOrFetch('role_counts', async () => {
+    try {
+      const usersRef = collection(db, 'users');
+      const [totalAgg, studentsAgg, teachersAgg] = await Promise.all([
+        getCountFromServer(usersRef),
+        getCountFromServer(query(usersRef, where('role', '==', 'aluno'))),
+        getCountFromServer(query(usersRef, where('role', 'in', ['professor', 'admin']))),
+      ]);
+      return {
+        total: totalAgg.data().count,
+        students: studentsAgg.data().count,
+        teachers: teachersAgg.data().count,
+      };
+    } catch {
+      const usersSnap = await getDocs(collection(db, 'users')).catch(() => null);
+      let total = 0;
+      let students = 0;
+      let teachers = 0;
+      usersSnap?.forEach((d) => {
+        const u = d.data() as UserProfile;
+        total++;
+        if (u.role === 'aluno') students++;
+        else if (u.role === 'professor' || u.role === 'admin') teachers++;
+      });
+      return { total, students, teachers };
+    }
+  });
+}
+
 /**
  * Coleta visão consolidada para o Painel do Administrador (Cloud Monitoring oficial com fallback local).
  */
 export async function fetchAdminMonitoringSnapshot(): Promise<AdminMonitoringSnapshot> {
-  // Garante envio do que estiver acumulado no cliente antes da leitura
-  await flushTelemetryBuffer();
-
   const dateKeys = getLast15DateKeys();
   const todayKey = dateKeys[dateKeys.length - 1];
   const minDateKey = dateKeys[0];
 
-  const healthPromise = checkFirestoreHealth();
   const officialPromise = fetchOfficialMetricsFromCloudFunction();
-  const todayAppTelemetryPromise = getDoc(doc(db, 'system_metrics_daily', todayKey)).catch(() => null);
-  const usersPromise = getDocs(collection(db, 'users')).catch(() => null);
+  const userCountsPromise = fetchUserRoleCountsOptimized();
   const presencePromise = getDocs(
     query(collection(db, 'class_presence'), where('isOnline', '==', true), limit(400))
   ).catch(() => null);
-  const examClassesPromise = getDocs(
+
+  // Aproveita a própria consulta de turmas em avaliação para aferir latência do Firestore sem leitura extra
+  const probeStart = performance.now();
+  const examClassesProbePromise = getDocs(
     query(collection(db, 'classes'), where('classroomMode', '==', 'exam'), limit(50))
-  ).catch(() => null);
+  )
+    .then((snap) => ({
+      snap,
+      health: {
+        status: (Math.round(performance.now() - probeStart) > 1800 ? 'degraded' : 'online') as
+          | 'online'
+          | 'degraded',
+        latencyMs: Math.round(performance.now() - probeStart),
+        checkedAt: new Date().toISOString(),
+      } satisfies FirestoreHealthResult,
+    }))
+    .catch((err: any) => ({
+      snap: null,
+      health: {
+        status: 'offline' as const,
+        latencyMs: null,
+        checkedAt: new Date().toISOString(),
+        errorMessage: err?.message || 'Falha ao consultar o Firestore.',
+      } satisfies FirestoreHealthResult,
+    }));
 
-  const [health, officialRes, todayAppSnap, usersSnap, presenceSnap, examClassesSnap] =
-    await Promise.all([
-      healthPromise,
-      officialPromise,
-      todayAppTelemetryPromise,
-      usersPromise,
-      presencePromise,
-      examClassesPromise,
-    ]);
+  const [officialRes, userCounts, presenceSnap, examClassesProbe] = await Promise.all([
+    officialPromise,
+    userCountsPromise,
+    presencePromise,
+    examClassesProbePromise,
+  ]);
 
-  const appTodayDoc = todayAppSnap?.exists()
-    ? normalizeDailyDoc(todayKey, todayAppSnap.data())
-    : emptyDailyDoc(todayKey);
+  const health = examClassesProbe.health;
+  const examClassesSnap = examClassesProbe.snap;
 
-  // Soma o que eventualmente ainda está pendente no navegador atual para fallback/comparação
+  let appTodayDoc = emptyDailyDoc(todayKey);
+  if (!officialRes.payload) {
+    const todayAppSnap = await getDoc(doc(db, 'system_metrics_daily', todayKey)).catch(() => null);
+    if (todayAppSnap?.exists()) {
+      appTodayDoc = normalizeDailyDoc(todayKey, todayAppSnap.data());
+    }
+  }
+
+  // Soma o saldo local da sessão atual para visibilidade instantânea em fallback
   const pending = pendingBuffer;
   if (pending && pending.dateKey === todayKey) {
     appTodayDoc.reads += pending.reads;
     appTodayDoc.writes += pending.writes;
     appTodayDoc.deletes += pending.deletes;
+    const targetFeatures = appTodayDoc.byFeature ?? (appTodayDoc.byFeature = {});
+    for (const [feat, val] of Object.entries(pending.byFeature)) {
+      targetFeatures[feat] = (targetFeatures[feat] || 0) + val;
+    }
   }
-  const appTelemetryTodayReads = appTodayDoc.reads;
+  const appTelemetryTodayReads = sessionTotals.reads;
 
   let todayMetrics: FirestoreDailyMetricsDoc;
   let last15Days: FirestoreDailyMetricsDoc[];
@@ -547,15 +619,9 @@ export async function fetchAdminMonitoringSnapshot(): Promise<AdminMonitoringSna
     todayMetrics = metricsMap.get(todayKey) || appTodayDoc;
   }
 
-  let totalRegisteredUsers = 0;
-  let totalStudents = 0;
-  let totalTeachers = 0;
-  usersSnap?.forEach((d) => {
-    const u = d.data() as UserProfile;
-    totalRegisteredUsers++;
-    if (u.role === 'aluno') totalStudents++;
-    else if (u.role === 'professor' || u.role === 'admin') totalTeachers++;
-  });
+  const totalRegisteredUsers = userCounts.total;
+  const totalStudents = userCounts.students;
+  const totalTeachers = userCounts.teachers;
 
   const nowMs = Date.now();
   const onlineUidSet = new Set<string>();

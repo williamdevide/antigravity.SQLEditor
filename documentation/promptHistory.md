@@ -4795,3 +4795,34 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Adicionada aba **`Minhas Avaliações`** ao lado de `Meus Scripts Salvos` e botão **`Ver Correção Completa`** na aba de notas de `Minha Turma`.
 4. **Testes (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionados testes `16.1` e `16.2` cobrindo o extrator de enunciados, agrupamento por avaliação e proteção somente leitura.
+
+---
+
+### Prompt 70
+> `/agente-orquestrador /grill-me /goal conseguimos corrigir e arrumar tudo que precisavamos. agora tenho um ultimo pedido: revise todo o consumo que fazemos no firebase e veja se existe alguma possibilidade de reduzirmos ainda mais esse consumo. me de ideias e estimativa de quanto iremos economizar. e implemente essas mudanças. não quero que nada pare de funcionar ou fique meia-boca, mas vamos tentar economizar.`
+
+**Decisões `/grill-me` aprovadas:**
+- **Escopo (A1 — Pacote Completo Seguro):** Aplicar todas as 6 frentes de otimização sem degradar a experiência em sala/avaliação (mantendo espelho ao vivo em 60s e presença em 180s).
+- **Telemetria (A2 — Desativar gravações periódicas de alunos em `system_metrics_daily`):** Como o monitoramento administrativo agora consome 100% dos dados oficiais direto do Google Cloud Monitoring API v3, zerar gravações redundantes por cliente em `system_metrics_daily`.
+
+**Ações Executadas:**
+1. **Índices Compostos & Consultas Filtradas (`firestore.indexes.json`, `firebase.json`, `scriptService.ts`):**
+   - Criados e implantados índices compostos para `savedScripts` (`classIds` + `category`), `class_messages` (`classId` + `createdAt`), `exam_alerts` (`classId` + `createdAt`) e `exam_logs` (`classId` + `timestamp`).
+   - `getClassScripts` agora filtra apenas `CLASS_MATERIAL_CATEGORIES` no servidor (nunca mais baixa entregas `exam_submission` junto aos materiais), e `subscribeToExamSubmissions` filtra `category == 'exam_submission'` com fallback transparente caso `failed-precondition`.
+   - `deleteScriptsBatch`, `deleteUserTemporaryScripts` e `keepUserTemporaryScripts` refatorados para `writeBatch`.
+2. **Cache Persistente Multi-Aba, Cache TTL & Multiplexação (`firebase.ts`, `firestoreCache.ts`, `classService.ts`, `classroomRealtimeService.ts`):**
+   - Ativado `persistentLocalCache` com `persistentMultipleTabManager` em IndexedDB no `firebase.ts`.
+   - Criado `frontend/src/utils/firestoreCache.ts` com `createTtlCache` (deduplicação in-flight + invalidação) e `createSubscriptionHub` (janela de carência de 5s).
+   - Multiplexados `subscribeToClassPresence`, `subscribeToClassMessages` (limite 150), `subscribeToClassExamAlerts` (limite 200) e `subscribeToExamSubmissions`; adicionados caches TTL em `scriptService.ts` e `classService.ts` com invalidação nas mutações; adicionado limite 120 em `examAuditService.ts`.
+3. **Ciclo de Vida em `TeacherPanelView.tsx`, `App.tsx` e `AuthContext.tsx`:**
+   - Listeners de `exam_alerts` e `exam_logs` tornados sob demanda no `TeacherPanelView.tsx`.
+   - `App.tsx`: deduplicação de `beforeunload` + `pagehide`, pausa do heartbeat quando a guia está oculta fora de prova e `subscribeToOwnLiveState` assinado apenas em Modo Sala/Prova.
+   - `AuthContext.tsx`: leitura única no boot via `onSnapshot` em `users/{uid}` (sem `getDoc` + `onSnapshot` duplicado).
+4. **Telemetria Zero & Agregações no Admin (`firestoreTelemetryService.ts`, `AdminMonitoringView.tsx`):**
+   - Desativado flush periódico em `system_metrics_daily` (`CLIENT_TELEMETRY_FIRESTORE_FLUSH_ENABLED = false`).
+   - Substituído `getDocs('users')` por `getCountFromServer` com cache de 5 min, removida leitura extra de health check, e ajustado auto-refresh do painel para `120s` com pausa em aba oculta.
+5. **Curto-Circuito em `firestore.rules` & Recalibração (`firestore.rules`, `firebaseCostSimulator.ts`):**
+   - Via especialista `firestore-rules-author`, reordenados `users/{userId}` (`allow update`) e `classes/{classId}` (`allow update`) para curto-circuitar dono/professor antes de `isDocAdmin()` (eliminando leituras ocultas de cota) e implantado no projeto `antigravitysqleditor`.
+   - Recalibrado `SQLEDITOR_OPERATION_RATES` no simulador de custos.
+6. **Testes (`frontend/scripts/runQualityTests.mjs`):**
+   - Atualizado teste `13.1` para o novo patamar `spark_ok` em dia comum e adicionados testes `17.1` e `17.2`.

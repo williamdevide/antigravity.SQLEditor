@@ -17,18 +17,18 @@ export const FIRESTORE_NAM5_PRICING = {
   freeStorageGib: 1,
 } as const;
 
-/** Taxas calibradas de consumo real do SQLEditor após otimizações P0/P1. */
+/** Taxas calibradas de consumo real do SQLEditor após otimizações de Prompt 70 (índices, cache TTL, multiplexer e 0 telemetria). */
 export const SQLEDITOR_OPERATION_RATES = {
   lessonHoursPerSession: 3,
-  lessonBootReads: 55,
-  lessonHourlyWrites: 43, // 20 presença (180s) + 20 telemetria (180s) + 3 scripts/chat
-  lessonHourlyBaseReads: 20, // listener do professor
+  lessonBootReads: 22, // índice filtrado em savedScripts + boot único em AuthContext + cache TTL
+  lessonHourlyWrites: 22, // 20 presença (180s) + 2 scripts/chat (0 gravações de telemetria em alunos)
+  lessonHourlyBaseReads: 12, // multiplexer de listeners + alertas/logs sob demanda
   lessonChatMsgsPerHour: 2,
-  examBootReads: 35,
+  examBootReads: 16, // consulta filtrada sem baixar entregas antigas
   examBootWrites: 2,
-  examHourlyReads: 110, // 20 presença + 90 mirror 60s (~75% digitação ativa)
-  examHourlyWrites: 85, // 20 presença + 45 mirror + 20 telemetria
-  examSubmissionReads: 16,
+  examHourlyReads: 96, // presença multiplexada + mirror 60s
+  examHourlyWrites: 65, // 20 presença + 45 mirror 60s (0 gravações de telemetria)
+  examSubmissionReads: 8, // listener de entregas filtrado por category == 'exam_submission'
   examSubmissionWrites: 6,
   examSubmissionDeletes: 2,
   examSubmissionStorageMb: 0.008, // ~8 KB

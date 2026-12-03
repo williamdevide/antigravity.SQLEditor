@@ -79,6 +79,9 @@ const firebaseCostSimulator = await import(
 const examPromptExtractor = await import(
   pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/examPromptExtractor.ts')).href
 );
+const firestoreCache = await import(
+  pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/firestoreCache.ts')).href
+);
 
 let passedCount = 0;
 let failedCount = 0;
@@ -1031,11 +1034,17 @@ await runTest('13.1 Simulador Firebase calcula custos Blaze nam5, picos reais e 
   const normalSim = firebaseCostSimulator.simulateFirebaseScenario(
     firebaseCostSimulator.SIMULATOR_PRESETS.normal_day.input
   );
+  const watchSim = firebaseCostSimulator.simulateFirebaseScenario({
+    ...firebaseCostSimulator.SIMULATOR_PRESETS.normal_day.input,
+    classesInLessonPerDay: 5,
+  });
   const peakSim = firebaseCostSimulator.simulateFirebaseScenario(
     firebaseCostSimulator.SIMULATOR_PRESETS.peak_simultaneous.input
   );
   assert.equal(lightSim.recommendation, 'spark_ok');
-  assert.equal(normalSim.recommendation, 'spark_watch');
+  assert.equal(normalSim.recommendation, 'spark_ok');
+  assert.ok(normalSim.dailyPeak.maxSparkPct < 75);
+  assert.equal(watchSim.recommendation, 'spark_watch');
   assert.ok(peakSim.peakHour.readsPerMin > normalSim.peakHour.readsPerMin);
   assert.equal(peakSim.recommendation, 'upgrade_blaze');
 });
@@ -1404,6 +1413,181 @@ await runTest('16.2 Perfil do aluno possui aba Minhas Avaliações e StudentExam
   assert.ok(reviewSrc.includes('Visualização somente leitura'));
   assert.ok(!reviewSrc.includes('<input'), 'Modal do aluno não pode conter inputs editáveis de nota');
   assert.ok(myClassSrc.includes('StudentExamReviewModal') && myClassSrc.includes('Ver Correção Completa'));
+});
+
+await runTest('17.1 firestoreCache fornece cache TTL, deduplicação in-flight e multiplexação de listeners com carência', async () => {
+  const cache = firestoreCache.createTtlCache(60);
+  let fetchCount = 0;
+  const fetcher = async () => {
+    fetchCount += 1;
+    await new Promise((r) => setTimeout(r, 10));
+    return [`item-${fetchCount}`];
+  };
+
+  // Chamadas concorrentes devem compartilhar a mesma Promise (1 execução apenas)
+  const [resA, resB] = await Promise.all([
+    cache.getOrFetch('class_A::materials', fetcher),
+    cache.getOrFetch('class_A::materials', fetcher),
+  ]);
+  assert.equal(fetchCount, 1);
+  assert.deepEqual(resA, ['item-1']);
+  assert.deepEqual(resB, ['item-1']);
+
+  // Leitura dentro do TTL retorna do cache sem chamar fetcher
+  const resCached = await cache.getOrFetch('class_A::materials', fetcher);
+  assert.equal(fetchCount, 1);
+  assert.deepEqual(resCached, ['item-1']);
+
+  // Expiração após TTL curto
+  const shortCache = firestoreCache.createTtlCache(25);
+  let shortCount = 0;
+  await shortCache.getOrFetch('k', async () => ++shortCount);
+  assert.equal(shortCount, 1);
+  await new Promise((r) => setTimeout(r, 40));
+  await shortCache.getOrFetch('k', async () => ++shortCount);
+  assert.equal(shortCount, 2);
+
+  // Invalidação por prefixo
+  cache.set('class_B::exam', ['b1']);
+  cache.invalidatePrefix('class_A::');
+  assert.equal(cache.get('class_A::materials'), undefined);
+  assert.deepEqual(cache.get('class_B::exam'), ['b1']);
+
+  // SubscriptionHub: 3 ouvintes compartilham 1 upstream e toleram carência antes de desligar
+  const hub = firestoreCache.createSubscriptionHub(45);
+  let upstreamStarts = 0;
+  let upstreamDisposals = 0;
+  let emitFn = null;
+  const startUpstream = (emit) => {
+    upstreamStarts += 1;
+    emitFn = emit;
+    return () => {
+      upstreamDisposals += 1;
+    };
+  };
+
+  const received1 = [];
+  const received2 = [];
+  const received3 = [];
+  const unsub1 = hub.subscribe('turma-1', startUpstream, (v) => received1.push(v));
+  const unsub2 = hub.subscribe('turma-1', startUpstream, (v) => received2.push(v));
+  assert.equal(upstreamStarts, 1);
+  assert.equal(hub.getActiveCount(), 1);
+
+  emitFn('snap-1');
+  assert.deepEqual(received1, ['snap-1']);
+  assert.deepEqual(received2, ['snap-1']);
+
+  // 3º inscrito tardio recebe imediatamente o último snapshot sem novo listener
+  const unsub3 = hub.subscribe('turma-1', startUpstream, (v) => received3.push(v));
+  assert.equal(upstreamStarts, 1);
+  assert.deepEqual(received3, ['snap-1']);
+
+  // Desinscreve tudo e reinscreve dentro da janela de carência -> não recria upstream
+  unsub1();
+  unsub2();
+  unsub3();
+  assert.equal(upstreamDisposals, 0);
+  const received4 = [];
+  const unsub4 = hub.subscribe('turma-1', startUpstream, (v) => received4.push(v));
+  assert.equal(upstreamStarts, 1);
+  assert.deepEqual(received4, ['snap-1']);
+
+  // Após encerrar e aguardar a carência, upstream é descartado
+  unsub4();
+  await new Promise((r) => setTimeout(r, 70));
+  assert.equal(upstreamDisposals, 1);
+  assert.equal(hub.getActiveCount(), 0);
+});
+
+await runTest('17.2 Otimizações de consumo Firebase (índices, IndexedDB, filtro de entregas, lazy listeners e curto-circuito)', () => {
+  const indexesJson = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, 'firestore.indexes.json'), 'utf8')
+  );
+  const firebaseCfg = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, 'firebase.json'), 'utf8')
+  );
+  const firebaseSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/services/firebase.ts'),
+    'utf8'
+  );
+  const scriptServiceSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/services/scriptService.ts'),
+    'utf8'
+  );
+  const telemetrySrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/services/firestoreTelemetryService.ts'),
+    'utf8'
+  );
+  const teacherSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'),
+    'utf8'
+  );
+  const appSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/App.tsx'),
+    'utf8'
+  );
+  const authCtxSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/context/AuthContext.tsx'),
+    'utf8'
+  );
+  const rulesSrc = fs.readFileSync(path.join(ROOT_DIR, 'firestore.rules'), 'utf8');
+
+  const collectionsIndexed = new Set((indexesJson.indexes || []).map((i) => i.collectionGroup));
+  assert.ok(
+    collectionsIndexed.has('savedScripts') &&
+      collectionsIndexed.has('class_messages') &&
+      collectionsIndexed.has('exam_alerts') &&
+      collectionsIndexed.has('exam_logs')
+  );
+  assert.equal(firebaseCfg.firestore?.indexes, 'firestore.indexes.json');
+
+  assert.ok(
+    firebaseSrc.includes('persistentLocalCache') &&
+      firebaseSrc.includes('persistentMultipleTabManager')
+  );
+  assert.ok(
+    scriptServiceSrc.includes('CLASS_MATERIAL_CATEGORIES') &&
+      scriptServiceSrc.includes("where('category', '==', 'exam_submission')") &&
+      scriptServiceSrc.includes('failed-precondition') &&
+      scriptServiceSrc.includes('invalidateScriptCaches')
+  );
+  assert.ok(
+    telemetrySrc.includes('CLIENT_TELEMETRY_FIRESTORE_FLUSH_ENABLED = false') &&
+      telemetrySrc.includes('getCountFromServer')
+  );
+  assert.ok(
+    teacherSrc.includes('!isExamLogsModalOpen && !analyticsSessionId') &&
+      teacherSrc.includes("activeResourcePanel === 'alerts'")
+  );
+  assert.ok(
+    appSrc.includes('sentOfflineUnloadRef') &&
+      appSrc.includes('document.hidden && !isExamModeActiveRef.current') &&
+      appSrc.includes('shouldListenLiveState')
+  );
+  const authBootEffect = authCtxSrc.slice(authCtxSrc.indexOf('useEffect(() =>'));
+  assert.ok(
+    authBootEffect.includes('onSnapshot(') &&
+      authBootEffect.indexOf('onSnapshot(') < authBootEffect.indexOf('await syncUserProfile(')
+  );
+
+  const usersSection = rulesSrc.slice(
+    rulesSrc.indexOf('match /users/{userId}'),
+    rulesSrc.indexOf('match /classes/{classId}')
+  );
+  assert.ok(
+    usersSection.indexOf('isOwner(userId)') < usersSection.indexOf('isDocAdmin()')
+  );
+
+  const classesSection = rulesSrc.slice(
+    rulesSrc.indexOf('match /classes/{classId}'),
+    rulesSrc.indexOf('match /class_members/{memberId}')
+  );
+  const classesUpdateBlock = classesSection.slice(classesSection.indexOf('allow update:'));
+  assert.ok(
+    classesUpdateBlock.indexOf('resource.data.teacherId == request.auth.uid') <
+      classesUpdateBlock.indexOf('isAdmin()')
+  );
 });
 
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);

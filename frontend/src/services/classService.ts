@@ -18,7 +18,26 @@ import { logSystemEvent } from './auditService';
 import { withFirestoreTimeout } from './firestoreUtils';
 import { trackFirestoreOp } from './firestoreTelemetryService';
 import { formatStudentDisplayName, compareNamesPtBr } from '../utils/studentNameFormatter';
+import { createTtlCache } from '../utils/firestoreCache';
+import { invalidateScriptCaches } from './scriptService';
 import type { ClassItem, ClassMemberItem, UserProfile, ClassroomMode, ExamSessionItem } from '../types';
+
+const classesByTeacherCache = createTtlCache<ClassItem[]>(180_000); // 3 minutos
+const allClassesCache = createTtlCache<ClassItem[]>(180_000); // 3 minutos
+const classMembersCache = createTtlCache<ClassMemberItem[]>(180_000); // 3 minutos
+
+/**
+ * Invalida os caches em memória de turmas e membros após qualquer mutação.
+ */
+export function invalidateClassCaches(classId?: string): void {
+  allClassesCache.clear();
+  classesByTeacherCache.clear();
+  if (classId) {
+    classMembersCache.invalidate(classId);
+  } else {
+    classMembersCache.clear();
+  }
+}
 
 /**
  * Gera um código de acesso de 6 caracteres único e legível para a turma
@@ -59,6 +78,7 @@ export async function createClass(params: {
   };
 
   const docRef = await addDoc(collection(db, 'classes'), newClassPayload);
+  invalidateClassCaches();
 
   // Registra no log de auditoria de forma assíncrona e resiliente
   try {
@@ -80,43 +100,59 @@ export async function createClass(params: {
 }
 
 /**
- * Lista as turmas criadas por um determinado professor
- * Ordenação em memória para não depender de índices compostos no Firestore
+ * Lista as turmas criadas por um determinado professor com cache TTL e deduplicação.
  */
-export async function getClassesByTeacher(teacherId: string): Promise<ClassItem[]> {
-  try {
-    const q = query(
-      collection(db, 'classes'),
-      where('teacherId', '==', teacherId)
-    );
-    const snap = await getDocs(q);
-    const classes: ClassItem[] = [];
-    snap.forEach((d) => {
-      classes.push({ id: d.id, ...(d.data() as Omit<ClassItem, 'id'>) });
-    });
-    return classes.sort((a, b) => compareNamesPtBr(a.name, b.name));
-  } catch (err) {
-    console.warn('[ClassService] Erro ao listar turmas do professor:', err);
-    return [];
-  }
+export async function getClassesByTeacher(
+  teacherId: string,
+  options?: { forceRefresh?: boolean }
+): Promise<ClassItem[]> {
+  if (!teacherId) return [];
+  return classesByTeacherCache.getOrFetch(
+    teacherId,
+    async () => {
+      try {
+        const q = query(
+          collection(db, 'classes'),
+          where('teacherId', '==', teacherId)
+        );
+        const snap = await getDocs(q);
+        trackFirestoreOp('read', Math.max(1, snap.size), 'classes');
+        const classes: ClassItem[] = [];
+        snap.forEach((d) => {
+          classes.push({ id: d.id, ...(d.data() as Omit<ClassItem, 'id'>) });
+        });
+        return classes.sort((a, b) => compareNamesPtBr(a.name, b.name));
+      } catch (err) {
+        console.warn('[ClassService] Erro ao listar turmas do professor:', err);
+        return [];
+      }
+    },
+    { forceRefresh: options?.forceRefresh }
+  );
 }
 
 /**
- * Lista todas as turmas cadastradas na plataforma (Visão do Administrador)
- * Ordenação em memória para não depender de índices compostos no Firestore
+ * Lista todas as turmas cadastradas na plataforma (Visão do Administrador) com cache TTL.
  */
-export async function getAllClasses(): Promise<ClassItem[]> {
-  try {
-    const snap = await getDocs(collection(db, 'classes'));
-    const classes: ClassItem[] = [];
-    snap.forEach((d) => {
-      classes.push({ id: d.id, ...(d.data() as Omit<ClassItem, 'id'>) });
-    });
-    return classes.sort((a, b) => compareNamesPtBr(a.name, b.name));
-  } catch (err) {
-    console.warn('[ClassService] Erro ao listar todas as turmas:', err);
-    return [];
-  }
+export async function getAllClasses(options?: { forceRefresh?: boolean }): Promise<ClassItem[]> {
+  return allClassesCache.getOrFetch(
+    'all',
+    async () => {
+      try {
+        const snap = await getDocs(collection(db, 'classes'));
+        trackFirestoreOp('read', Math.max(1, snap.size), 'classes');
+        const classes: ClassItem[] = [];
+        snap.forEach((d) => {
+          classes.push({ id: d.id, ...(d.data() as Omit<ClassItem, 'id'>) });
+        });
+        return classes.sort((a, b) => compareNamesPtBr(a.name, b.name));
+      } catch (err) {
+        console.warn('[ClassService] Erro ao listar todas as turmas:', err);
+        return [];
+      }
+    },
+    { forceRefresh: options?.forceRefresh }
+  );
 }
 
 /**
@@ -219,6 +255,7 @@ export async function requestJoinClass(params: {
   }
 
   // 3. Auditoria (não deve bloquear a solicitação caso falhe)
+  invalidateClassCaches(params.classItem.id);
   try {
     await logSystemEvent({
       type: 'CLASS_STUDENT_REQUESTED',
@@ -311,6 +348,7 @@ export async function admitStudentByProfile(params: {
   await updateDoc(doc(db, 'classes', params.classItem.id), {
     studentCount: increment(1),
   });
+  invalidateClassCaches(params.classItem.id);
 
   // 4. Auditoria
   await logSystemEvent({
@@ -382,6 +420,7 @@ export async function approveStudentRequest(params: {
   await updateDoc(doc(db, 'classes', params.classItem.id), {
     studentCount: increment(1),
   });
+  invalidateClassCaches(params.classItem.id);
 
   // 4. Auditoria
   await logSystemEvent({
@@ -434,6 +473,7 @@ export async function removeStudentFromClass(params: {
   }
 
   // 4. Auditoria
+  invalidateClassCaches(params.classItem.id);
   await logSystemEvent({
     type: 'CLASS_STUDENT_REMOVED',
     authorUid: params.teacher.uid,
@@ -476,6 +516,7 @@ export async function updateClass(params: {
     description: cleanDescription,
     active,
   });
+  invalidateClassCaches(params.classId);
 
   // 2. Auditoria
   try {
@@ -533,6 +574,7 @@ export async function deleteClass(params: {
 
   // 3. Exclui o documento da turma
   await deleteDoc(doc(db, 'classes', params.classItem.id));
+  invalidateClassCaches(params.classItem.id);
 
   // 4. Registra no log de auditoria
   try {
@@ -551,30 +593,40 @@ export async function deleteClass(params: {
 }
 
 /**
- * Retorna todos os membros (aprovados e pendentes) de uma turma
- * Ordenação em memória para não depender de índices compostos no Firestore
+ * Retorna todos os membros (aprovados e pendentes) de uma turma com cache TTL e deduplicação.
  */
-export async function getClassMembers(classId: string): Promise<ClassMemberItem[]> {
-  try {
-    const q = query(
-      collection(db, 'class_members'),
-      where('classId', '==', classId)
-    );
-    const snap = await getDocs(q);
-    const members: ClassMemberItem[] = [];
-    snap.forEach((d) => {
-      const raw = d.data() as Omit<ClassMemberItem, 'id'>;
-      members.push({
-        id: d.id,
-        ...raw,
-        studentName: formatStudentDisplayName(raw.studentName, raw.studentEmail),
-      });
-    });
-    return members.sort((a, b) => compareNamesPtBr(a.studentName, b.studentName));
-  } catch (err) {
-    console.warn('[ClassService] Erro ao buscar membros da turma:', err);
-    return [];
-  }
+export async function getClassMembers(
+  classId: string,
+  options?: { forceRefresh?: boolean }
+): Promise<ClassMemberItem[]> {
+  if (!classId) return [];
+  return classMembersCache.getOrFetch(
+    classId,
+    async () => {
+      try {
+        const q = query(
+          collection(db, 'class_members'),
+          where('classId', '==', classId)
+        );
+        const snap = await getDocs(q);
+        trackFirestoreOp('read', Math.max(1, snap.size), 'class_members');
+        const members: ClassMemberItem[] = [];
+        snap.forEach((d) => {
+          const raw = d.data() as Omit<ClassMemberItem, 'id'>;
+          members.push({
+            id: d.id,
+            ...raw,
+            studentName: formatStudentDisplayName(raw.studentName, raw.studentEmail),
+          });
+        });
+        return members.sort((a, b) => compareNamesPtBr(a.studentName, b.studentName));
+      } catch (err) {
+        console.warn('[ClassService] Erro ao buscar membros da turma:', err);
+        return [];
+      }
+    },
+    { forceRefresh: options?.forceRefresh }
+  );
 }
 
 export interface ExamSessionMetadata {
@@ -694,6 +746,7 @@ export async function updateClassMode(
     'alterar o modo da turma'
   );
   trackFirestoreOp('write', 1, 'classes');
+  invalidateClassCaches(classId);
 
   // Persiste ou encerra o processo de avaliação na coleção 'exam_sessions'
   if (mode === 'exam' && sessionMeta.activeExamSessionId) {
@@ -913,6 +966,7 @@ export async function updateClassSettings(
   if (settings.scriptSharingEnabled !== undefined) payload.scriptSharingEnabled = settings.scriptSharingEnabled;
 
   await updateDoc(classRef, payload);
+  invalidateClassCaches(classId);
 
   if (teacher) {
     try {
@@ -982,6 +1036,7 @@ export async function updateExamSessionLabel(
 export async function deleteExamSession(sessionId: string): Promise<void> {
   if (!sessionId) return;
   await deleteDoc(doc(db, 'exam_sessions', sessionId));
+  invalidateClassCaches();
 }
 
 /**
@@ -1069,5 +1124,7 @@ export async function standardizeClassStudentNames(params: {
     await withFirestoreTimeout(batch.commit(), 15000, 'padronizar nomes dos alunos');
   }
 
+  invalidateClassCaches(params.classId);
+  invalidateScriptCaches({ classId: params.classId });
   return operations.length;
 }

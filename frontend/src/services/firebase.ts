@@ -1,6 +1,12 @@
 import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
-import { getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 
 // Lê variáveis de ambiente injetadas pelo Vite com suporte flexível a variações de casing e execução em Node
 const env = (import.meta as any)?.env || {};
@@ -42,7 +48,25 @@ export const firebaseApp: FirebaseApp =
   getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
 export const auth: Auth = getAuth(firebaseApp);
-export const db: Firestore = getFirestore(firebaseApp);
+
+// Inicializa o Firestore com cache persistente multi-aba em IndexedDB para reduzir leituras repetidas em recarregamentos
+function initFirestoreDb(app: FirebaseApp): Firestore {
+  if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined') {
+    try {
+      return initializeFirestore(app, {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      });
+    } catch {
+      // Fallback seguro para HMR do Vite ou navegação anônima sem IndexedDB
+      return getFirestore(app);
+    }
+  }
+  return getFirestore(app);
+}
+
+export const db: Firestore = initFirestoreDb(firebaseApp);
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({

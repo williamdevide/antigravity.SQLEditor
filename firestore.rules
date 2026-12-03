@@ -634,14 +634,15 @@ service cloud.firestore {
       );
 
       // Atualização de perfil:
-      // - Administrador pode atualizar qualquer perfil (aprovar/rejeitar docente ou alterar papéis)
+      // - Administrador Bootstrap e o próprio usuário são avaliados ANTES de isDocAdmin() para evitar leituras fantasmas de cota
       // - O próprio usuário pode atualizar seus dados cadastrais e solicitar entrada em turma (classStatus: 'pending' ou 'none')
       //   (é estritamente proibida auto-elevação para 'admin' ou auto-aprovação de status 'active' para docente)
+      // - Administrador com role persistida no Firestore pode atualizar qualquer perfil (aprovar/rejeitar docente ou alterar papéis)
       // - O professor da turma pode atualizar os campos de turma do aluno ao admitir, aprovar ou remover
       allow update: if isAuthenticated() && (
-        // 1. Administrador pleno (pode alterar qualquer campo, aprovar/rejeitar professores, etc.)
-        isAdmin() ||
-        // 2. O próprio usuário atualizando seus dados de perfil cadastrais
+        // 1. Administrador Bootstrap (sem leitura adicional no Firestore)
+        isBootstrapAdmin() ||
+        // 2. O próprio usuário atualizando seus dados de perfil cadastrais (curto-circuita antes de isDocAdmin())
         (
           isOwner(userId) &&
           isValidUser(request.resource.data) &&
@@ -664,7 +665,9 @@ service cloud.firestore {
             request.resource.data.get('classStatus', 'none') in ['none', 'pending']
           )
         ) ||
-        // 3. Professor da turma atualizando campos de turma do aluno ao admitir, aprovar ou remover
+        // 3. Administrador pleno via documento (pode alterar qualquer campo, aprovar/rejeitar professores, etc.)
+        isDocAdmin() ||
+        // 4. Professor da turma atualizando campos de turma do aluno ao admitir, aprovar ou remover
         (
           isTeacherOfUserClass(resource) &&
           isValidUser(request.resource.data) &&
@@ -693,18 +696,18 @@ service cloud.firestore {
                        isValidClass(request.resource.data) &&
                        (request.resource.data.teacherId == request.auth.uid || isAdmin());
 
-      // Atualização: o professor proprietário da turma ou Administrador
+      // Atualização: o professor proprietário da turma (avaliado antes de isAdmin() para evitar leitura fantasma de cota) ou Administrador
       // Campos imutáveis para integridade: teacherId, code e createdAt
       allow update: if isAuthenticated() &&
                        isValidClass(request.resource.data) &&
                        (
-                         isAdmin() ||
                          (
                            resource.data.teacherId == request.auth.uid &&
                            request.resource.data.teacherId == resource.data.teacherId &&
                            request.resource.data.code == resource.data.code &&
                            request.resource.data.createdAt == resource.data.createdAt
-                         )
+                         ) ||
+                         isAdmin()
                        );
 
       // Exclusão: o professor proprietário da turma ou Administrador
