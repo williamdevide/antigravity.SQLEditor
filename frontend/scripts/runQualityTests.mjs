@@ -1154,6 +1154,102 @@ await runTest('13.6 Contraste modo claro na tabela de resultados (WCAG AAA em in
   assert.ok(analyticsModalSrc.includes('min-w-[44px] px-1.5 py-0.5 rounded-md font-mono font-bold tabular-nums border'));
 });
 
+await runTest('14.1 Auto-correção suporta níveis Leve, Normal e Rigoroso, identificação de individual e resumo de critério', () => {
+  const setupSql = [
+    'CREATE TABLE alunos (id INT, nome VARCHAR(60), curso VARCHAR(40)); INSERT INTO alunos VALUES (1, "Ana", "SQL"), (2, "Bruno", "Java");',
+  ];
+  const answerKeySql = 'SELECT nome FROM alunos WHERE curso = "SQL";';
+
+  // Acerto exato = 100 em todos os níveis
+  for (const strictness of ['lenient', 'normal', 'strict']) {
+    const exactRes = autoGrader.autoGradeStudentSubmission({
+      studentSql: 'SELECT nome FROM alunos WHERE curso = "SQL";',
+      answerKeySql,
+      setupDatabaseScripts: setupSql,
+      strictness,
+      gradingOrigin: 'batch',
+    });
+    assert.equal(exactRes.score, 100);
+    assert.equal(exactRes.strictness, strictness);
+    assert.equal(exactRes.gradingOrigin, 'batch');
+  }
+
+  // Erro de sintaxe com estrutura SQL desenvolvida: Leve > Normal > Rigoroso (e Rigoroso <= 35)
+  const brokenButStructuredSql = 'SELECT nome FROM alunos WHER curso = "SQL";';
+  const lenientRes = autoGrader.autoGradeStudentSubmission({
+    studentSql: brokenButStructuredSql,
+    answerKeySql,
+    setupDatabaseScripts: setupSql,
+    strictness: 'lenient',
+  });
+  const normalRes = autoGrader.autoGradeStudentSubmission({
+    studentSql: brokenButStructuredSql,
+    answerKeySql,
+    setupDatabaseScripts: setupSql,
+    strictness: 'normal',
+  });
+  const strictRes = autoGrader.autoGradeStudentSubmission({
+    studentSql: brokenButStructuredSql,
+    answerKeySql,
+    setupDatabaseScripts: setupSql,
+    strictness: 'strict',
+  });
+  assert.ok(
+    lenientRes.score > normalRes.score && normalRes.score >= strictRes.score,
+    `Esperado Leve (${lenientRes.score}) > Normal (${normalRes.score}) >= Rigoroso (${strictRes.score})`
+  );
+  assert.ok(strictRes.score <= 35, `Rigoroso com erro de sintaxe deve respeitar teto <= 35 (recebido ${strictRes.score})`);
+
+  // Identificação de correção individual vs lote + resumo do critério
+  assert.equal(
+    autoGrader.isIndividualGradedSubmission({
+      grade: 80,
+      autoGradeDetails: { totalQueries: 1, passedQueries: 1, score: 80, strictness: 'normal', gradingOrigin: 'batch', items: [] },
+    }),
+    false
+  );
+  assert.equal(
+    autoGrader.isIndividualGradedSubmission({
+      grade: 85,
+      autoGradeDetails: { totalQueries: 1, passedQueries: 1, score: 85, strictness: 'strict', gradingOrigin: 'individual', items: [] },
+    }),
+    true
+  );
+  assert.equal(
+    autoGrader.isIndividualGradedSubmission({
+      grade: 90,
+      teacherFeedback: 'Ajuste manual do professor',
+    }),
+    true
+  );
+
+  const summaryLenient = autoGrader.summarizeExamGradingStrictness([
+    { grade: 75, autoGradeDetails: { totalQueries: 1, passedQueries: 0, score: 75, strictness: 'lenient', items: [] } },
+  ]);
+  const summaryMixed = autoGrader.summarizeExamGradingStrictness([
+    { grade: 75, autoGradeDetails: { totalQueries: 1, passedQueries: 0, score: 75, strictness: 'lenient', items: [] } },
+    { grade: 50, autoGradeDetails: { totalQueries: 1, passedQueries: 0, score: 50, strictness: 'strict', items: [] } },
+  ]);
+  assert.equal(summaryLenient?.label, 'Critério: Leve');
+  assert.equal(summaryMixed?.label, 'Critério: Misto');
+});
+
+await runTest('14.2 UI mantém Corrigir Todas Novamente, escopo individuais, 3 níveis e shape do critério', () => {
+  const teacherSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'),
+    'utf8'
+  );
+  const gradingModalSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/ExamGradingModal.tsx'),
+    'utf8'
+  );
+  assert.ok(teacherSrc.includes('Corrigir Todas Novamente'));
+  assert.ok(teacherSrc.includes('regrade_keep_individual') && teacherSrc.includes('regrade_all'));
+  assert.ok(teacherSrc.includes('gradingCriterionSummary'));
+  assert.ok(teacherSrc.includes('AUTO_GRADE_STRICTNESS_META'));
+  assert.ok(gradingModalSrc.includes('AUTO_GRADE_STRICTNESS_META') && gradingModalSrc.includes('selectedStrictness'));
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

@@ -1,7 +1,110 @@
 import alasql from 'alasql';
 import { registerMySQLFunctions, preprocessSqlQuery } from './mysqlFunctions';
 import { parseSqlStatementsWithRanges } from './sqlStatementParser';
-import type { AutoGradeDetails, AutoGradeQueryDetail } from '../types';
+import type {
+  AutoGradeDetails,
+  AutoGradeQueryDetail,
+  AutoGradeStrictness,
+  GradingOrigin,
+  SavedScriptItem,
+} from '../types';
+
+export interface AutoGradeStrictnessMeta {
+  id: AutoGradeStrictness;
+  label: string;
+  description: string;
+  badgeClass: string;
+}
+
+export const AUTO_GRADE_STRICTNESS_META: Record<AutoGradeStrictness, AutoGradeStrictnessMeta> = {
+  lenient: {
+    id: 'lenient',
+    label: 'Leve',
+    description:
+      'Valoriza ao máximo a estrutura SQL e o raciocínio desenvolvido pelo aluno, tolerando pequenos erros de sintaxe.',
+    badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
+  },
+  normal: {
+    id: 'normal',
+    label: 'Normal',
+    description:
+      'Critério padrão equilibrado entre verbo SQL, execução limpa, estrutura e sobreposição de resultados.',
+    badgeClass: 'bg-purple-500/15 text-purple-300 border-purple-500/35',
+  },
+  strict: {
+    id: 'strict',
+    label: 'Rigoroso',
+    description:
+      'Exige execução limpa e saída fiel ao gabarito; aplica teto rígido (35%) quando há erro de sintaxe.',
+    badgeClass: 'bg-rose-500/15 text-rose-400 border-rose-500/35',
+  },
+};
+
+/**
+ * Identifica se a entrega já foi corrigida individualmente pelo professor (manualmente,
+ * por ajuste de pontos por questão ou execução individual) vs apenas em lote automático.
+ */
+export function isIndividualGradedSubmission(sub?: Partial<SavedScriptItem> | null): boolean {
+  if (!sub || typeof sub.grade !== 'number' || !Number.isFinite(sub.grade)) {
+    return false;
+  }
+  if (sub.autoGradeDetails?.gradingOrigin === 'individual') return true;
+  if (sub.autoGradeDetails?.gradingOrigin === 'batch') return false;
+  if (!sub.autoGradeDetails) return true;
+  if (sub.autoGradeDetails.items?.some((it) => typeof it.manualPoints === 'number')) {
+    return true;
+  }
+  const fb = (sub.teacherFeedback || '').trim();
+  if (fb && !fb.startsWith('Correção automática em lote')) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Resume o critério de auto-correção predominante nas entregas corrigidas de uma avaliação.
+ */
+export function summarizeExamGradingStrictness(
+  latestSubmissions: Array<Partial<SavedScriptItem>>
+): {
+  mode: AutoGradeStrictness | 'mixed' | 'manual';
+  label: string;
+  badgeClass: string;
+} | null {
+  const graded = latestSubmissions.filter(
+    (s) => typeof s.grade === 'number' && Number.isFinite(s.grade)
+  );
+  if (graded.length === 0) return null;
+
+  const autoSubs = graded.filter((s) => Boolean(s.autoGradeDetails));
+  if (autoSubs.length === 0) {
+    return {
+      mode: 'manual',
+      label: 'Critério: Manual',
+      badgeClass: 'bg-zinc-500/15 text-[var(--text-secondary)] border-[var(--border-color)]',
+    };
+  }
+
+  const uniqueCriteria = new Set<AutoGradeStrictness>(
+    autoSubs.map((s) => s.autoGradeDetails?.strictness || 'normal')
+  );
+
+  if (uniqueCriteria.size === 1) {
+    const only = Array.from(uniqueCriteria)[0];
+    const meta = AUTO_GRADE_STRICTNESS_META[only];
+    return {
+      mode: only,
+      label: `Critério: ${meta.label}`,
+      badgeClass: meta.badgeClass,
+    };
+  }
+
+  return {
+    mode: 'mixed',
+    label: 'Critério: Misto',
+    badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
+  };
+}
 
 /**
  * Remove eventuais blocos de abas auxiliares de exemplo em entregas legadas
@@ -398,15 +501,16 @@ function roundPoints(val: number): number {
 }
 
 /**
- * Avalia proporcionalmente uma questão individual comparando a resposta do aluno com o gabarito.
- * Combina: Verbo (15%) + Execução sem erro (15%) + Estrutura SQL (40%) + Sobreposição de resultado (30%).
+ * Avalia proporcionalmente uma questão individual comparando a resposta do aluno com o gabarito
+ * conforme o nível de exigência escolhido: Leve, Normal ou Rigoroso.
  */
 function evaluateQuestionProportional(
   label: string,
   exp: IsolatedExecutionItem,
   act: IsolatedExecutionItem | undefined,
   maxPoints: number,
-  matchNote?: string
+  matchNote?: string,
+  strictness: AutoGradeStrictness = 'normal'
 ): AutoGradeQueryDetail {
   const expectedSummary = exp.error
     ? `Erro no gabarito: ${exp.error}`
@@ -448,29 +552,37 @@ function evaluateQuestionProportional(
     };
   }
 
-  // Avaliação parcial proporcional por pedaços corretos
+  // Avaliação parcial proporcional por pedaços corretos conforme critério
   const expFeat = extractSqlFeatures(exp.statement);
   const actFeat = extractSqlFeatures(act.statement);
   const breakdown: string[] = [];
   let ratio = 0;
 
-  // 1. Verbo SQL principal (15%)
-  if (expFeat.verb && expFeat.verb === actFeat.verb) {
-    ratio += 0.15;
+  const weights =
+    strictness === 'strict'
+      ? { verb: 0.05, noError: 0.1, structure: 0.3, structureFallback: 0.1, cols: 0.15, rows: 0.4, maxPartial: 0.85 }
+      : strictness === 'lenient'
+      ? { verb: 0.2, noError: 0.1, structure: 0.55, structureFallback: 0.3, cols: 0.05, rows: 0.1, maxPartial: 0.95 }
+      : { verb: 0.15, noError: 0.15, structure: 0.4, structureFallback: 0.2, cols: 0.1, rows: 0.2, maxPartial: 0.95 };
+
+  // 1. Verbo SQL principal
+  const sameVerb = Boolean(expFeat.verb && expFeat.verb === actFeat.verb);
+  if (sameVerb) {
+    ratio += weights.verb;
     breakdown.push(`✓ Comando ${actFeat.verb} correto`);
   } else {
     breakdown.push(`✗ Comando esperado: ${expFeat.verb || 'SQL'} (aluno usou ${actFeat.verb || 'desconhecido'})`);
   }
 
-  // 2. Execução sem erros de sintaxe (15%)
+  // 2. Execução sem erros de sintaxe
   if (!act.error) {
-    ratio += 0.15;
+    ratio += weights.noError;
     breakdown.push('✓ Executou sem erros de sintaxe');
   } else {
     breakdown.push(`✗ Erro de execução: ${act.error}`);
   }
 
-  // 3. Estrutura SQL (40% distribuídos proporcionalmente entre os elementos presentes no gabarito)
+  // 3. Estrutura SQL (distribuída proporcionalmente entre os elementos presentes no gabarito)
   const structureScores: number[] = [];
 
   if (expFeat.tables.size > 0) {
@@ -531,14 +643,18 @@ function evaluateQuestionProportional(
     }
   });
 
+  const avgStructure =
+    structureScores.length > 0
+      ? structureScores.reduce((acc, s) => acc + s, 0) / structureScores.length
+      : 0;
+
   if (structureScores.length > 0) {
-    const avgStructure = structureScores.reduce((acc, s) => acc + s, 0) / structureScores.length;
-    ratio += 0.4 * avgStructure;
-  } else if (actFeat.verb === expFeat.verb) {
-    ratio += 0.2;
+    ratio += weights.structure * avgStructure;
+  } else if (sameVerb) {
+    ratio += weights.structureFallback;
   }
 
-  // 4. Sobreposição de resultado (30%: 10% colunas + 20% linhas coincidentes)
+  // 4. Sobreposição de resultado (colunas + linhas coincidentes)
   if (!exp.error && !act.error) {
     const expCols = exp.columns.length;
     const actCols = act.columns.length;
@@ -546,10 +662,10 @@ function evaluateQuestionProportional(
       expCols === 0 && actCols === 0
         ? 1
         : 1 - Math.abs(expCols - actCols) / Math.max(expCols, actCols, 1);
-    ratio += 0.1 * Math.max(0, colCountScore);
+    ratio += weights.cols * Math.max(0, colCountScore);
 
     const overlap = multisetRowOverlapRatio(exp.rows, act.rows);
-    ratio += 0.2 * overlap.ratio;
+    ratio += weights.rows * overlap.ratio;
     if (overlap.matchedCount > 0) {
       breakdown.push(
         `⚠ ${overlap.matchedCount} de ${overlap.expectedCount} linha(s) de saída coincidem com o gabarito`
@@ -557,7 +673,23 @@ function evaluateQuestionProportional(
     }
   }
 
-  const clampedRatio = Math.min(0.95, Math.max(0, ratio));
+  // Ajustes específicos por nível de exigência
+  if (strictness === 'strict' && act.error) {
+    if (ratio > 0.35) {
+      ratio = 0.35;
+    }
+    breakdown.push('⚠ Critério Rigoroso: teto de 35% devido a erro de sintaxe/execução');
+  } else if (strictness === 'lenient') {
+    if (act.error && sameVerb && avgStructure >= 0.4) {
+      ratio += 0.1;
+      breakdown.push('✓ Critério Leve: crédito adicional pela lógica SQL estruturada');
+    }
+    if ((sameVerb || avgStructure > 0) && ratio < 0.15) {
+      ratio = 0.15;
+    }
+  }
+
+  const clampedRatio = Math.min(weights.maxPartial, Math.max(0, ratio));
   const earnedPoints = roundPoints(maxPoints * clampedRatio);
 
   return {
@@ -584,7 +716,11 @@ export function autoGradeStudentSubmission(params: {
   studentSql: string;
   answerKeySql: string;
   setupDatabaseScripts: string[];
+  strictness?: AutoGradeStrictness;
+  gradingOrigin?: GradingOrigin;
 }): AutoGradeDetails {
+  const strictness: AutoGradeStrictness = params.strictness || 'normal';
+  const gradingOrigin = params.gradingOrigin;
   const rawStud = filterLegacyExampleTabBlocks(params.studentSql || '');
   const cleanKeySql = stripSqlComments(params.answerKeySql || '');
   const cleanStudSql = stripSqlComments(rawStud);
@@ -599,6 +735,8 @@ export function autoGradeStudentSubmission(params: {
         partialQueries: 0,
         maxScore: 100,
         score: 0,
+        strictness,
+        ...(gradingOrigin ? { gradingOrigin } : {}),
         items: [
           {
             label: 'Questão #1',
@@ -619,11 +757,12 @@ export function autoGradeStudentSubmission(params: {
     const weight = 100 / studRes.length;
     const items: AutoGradeQueryDetail[] = studRes.map((r, idx) => {
       const ok = !r.error;
-      const earned = ok ? roundPoints(weight) : 0;
+      const lenientPartial = !ok && strictness === 'lenient' && r.statement.trim().length >= 8;
+      const earned = ok ? roundPoints(weight) : lenientPartial ? roundPoints(weight * 0.3) : 0;
       return {
         label: `Questão #${idx + 1}`,
         passed: ok,
-        status: ok ? 'correct' : 'wrong',
+        status: ok ? 'correct' : lenientPartial ? 'partial' : 'wrong',
         maxPoints: roundPoints(weight),
         earnedPoints: earned,
         studentSqlClean: r.statement,
@@ -632,12 +771,19 @@ export function autoGradeStudentSubmission(params: {
         actualSummary: r.error
           ? `Erro: ${r.error}`
           : `${r.rows.length} registro(s) retornado(s)`,
-        breakdown: [ok ? '✓ Executou sem erros' : `✗ Erro: ${r.error}`],
+        breakdown: [
+          ok
+            ? '✓ Executou sem erros'
+            : lenientPartial
+            ? `⚠ Critério Leve: considerou tentativa desenvolvida mesmo com erro (${r.error})`
+            : `✗ Erro: ${r.error}`,
+        ],
         ...(r.error ? { error: r.error } : {}),
       };
     });
 
     const passedCount = items.filter((i) => i.passed).length;
+    const partialCount = items.filter((i) => i.status === 'partial').length;
     const totalScore = Math.min(
       100,
       roundPoints(items.reduce((acc, it) => acc + (it.earnedPoints || 0), 0))
@@ -646,9 +792,11 @@ export function autoGradeStudentSubmission(params: {
     return {
       totalQueries: items.length,
       passedQueries: passedCount,
-      partialQueries: 0,
+      partialQueries: partialCount,
       maxScore: 100,
       score: totalScore,
+      strictness,
+      ...(gradingOrigin ? { gradingOrigin } : {}),
       items,
     };
   }
@@ -663,6 +811,8 @@ export function autoGradeStudentSubmission(params: {
       partialQueries: 0,
       maxScore: 100,
       score: 0,
+      strictness,
+      ...(gradingOrigin ? { gradingOrigin } : {}),
       items: [],
     };
   }
@@ -744,7 +894,8 @@ export function autoGradeStudentSubmission(params: {
       exp,
       act,
       questionWeight,
-      matchNote
+      matchNote,
+      strictness
     );
   });
 
@@ -763,6 +914,8 @@ export function autoGradeStudentSubmission(params: {
     partialQueries,
     maxScore: 100,
     score,
+    strictness,
+    ...(gradingOrigin ? { gradingOrigin } : {}),
     items,
   };
 }

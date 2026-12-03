@@ -41,7 +41,12 @@ import {
   restoreMissingBuiltInNormalMaterials,
   copyNormalMaterialsToClass,
 } from '../services/scriptService';
-import { autoGradeStudentSubmission } from '../services/autoGraderService';
+import {
+  autoGradeStudentSubmission,
+  AUTO_GRADE_STRICTNESS_META,
+  isIndividualGradedSubmission,
+  summarizeExamGradingStrictness,
+} from '../services/autoGraderService';
 import {
   logExamAuditEvent,
   subscribeToClassExamLogs,
@@ -100,6 +105,7 @@ import type {
   ExamAlertItem,
   StudentLiveStateItem,
   AutoGradeDetails,
+  AutoGradeStrictness,
   ExamSessionItem,
   ExamAuditLogItem,
 } from '../types';
@@ -241,6 +247,10 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   const [batchGradeSessionId, setBatchGradeSessionId] = useState<string | null>(null);
   const [batchGradeExamId, setBatchGradeExamId] = useState<string>('');
   const [batchGradeAnswerKeySql, setBatchGradeAnswerKeySql] = useState<string>('');
+  const [batchGradeStrictness, setBatchGradeStrictness] = useState<AutoGradeStrictness>('normal');
+  const [batchGradeScope, setBatchGradeScope] = useState<
+    'pending_only' | 'regrade_keep_individual' | 'regrade_all'
+  >('pending_only');
   const [isBatchGrading, setIsBatchGrading] = useState(false);
   const [batchGradeProgress, setBatchGradeProgress] = useState<{
     done: number;
@@ -1618,8 +1628,10 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
       uniqueStudentsCount: number;
       totalSubmissionsCount: number;
       gradedCount: number;
+      individualGradedCount: number;
       pendingGradingCount: number;
       publishedCount: number;
+      gradingCriterionSummary: ReturnType<typeof summarizeExamGradingStrictness>;
       computedStatus: ReturnType<typeof computeExamProcessStatus>;
       canDelete: boolean;
     }
@@ -1715,8 +1727,14 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         .sort((a, b) => compareNamesPtBr(a.studentName, b.studentName));
 
       const gradedCount = studentGroups.filter((g) => isSubmissionGraded(g.latest)).length;
+      const individualGradedCount = studentGroups.filter((g) =>
+        isIndividualGradedSubmission(g.latest)
+      ).length;
       const pendingGradingCount = Math.max(0, studentGroups.length - gradedCount);
       const publishedCount = studentGroups.filter((g) => Boolean(g.latest.gradePublished)).length;
+      const gradingCriterionSummary = summarizeExamGradingStrictness(
+        studentGroups.map((g) => g.latest)
+      );
       const computedStatus = computeExamProcessStatus({
         status: proc.status,
         uniqueStudentsCount: studentGroups.length,
@@ -1729,8 +1747,10 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         uniqueStudentsCount: studentGroups.length,
         totalSubmissionsCount: proc.submissions.length,
         gradedCount,
+        individualGradedCount,
         pendingGradingCount,
         publishedCount,
+        gradingCriterionSummary,
         computedStatus,
         canDelete: proc.submissions.length === 0 && !proc.isLegacy && proc.status !== 'active',
       };
@@ -1964,6 +1984,20 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
 
   const openBatchGradeModal = (procId: string) => {
     const defaultExam = classExamMaterials[0];
+    const proc = mergedExamProcesses.find((p) => p.id === procId);
+    const currentMode = proc?.gradingCriterionSummary?.mode;
+    setBatchGradeStrictness(
+      currentMode === 'lenient' || currentMode === 'normal' || currentMode === 'strict'
+        ? currentMode
+        : 'normal'
+    );
+    if (proc && proc.pendingGradingCount > 0) {
+      setBatchGradeScope('pending_only');
+    } else if (proc && proc.individualGradedCount > 0) {
+      setBatchGradeScope('regrade_keep_individual');
+    } else {
+      setBatchGradeScope('regrade_all');
+    }
     setBatchGradeExamId(defaultExam?.id || '');
     setBatchGradeAnswerKeySql(defaultExam?.answerKeySql || '');
     setBatchGradeSessionId(procId);
@@ -1973,28 +2007,41 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
     if (!selectedClass || !user || !batchGradeSessionId) return;
     const proc = mergedExamProcesses.find((p) => p.id === batchGradeSessionId);
     if (!proc) return;
-    const pendingGroups = proc.studentGroups.filter((g) => !isSubmissionGraded(g.latest));
-    if (pendingGroups.length === 0) {
-      showFeedback('error', 'Todas as entregas desta avaliação já possuem correção individual.');
-      setBatchGradeSessionId(null);
+    const targetGroups =
+      batchGradeScope === 'pending_only'
+        ? proc.studentGroups.filter((g) => !isSubmissionGraded(g.latest))
+        : batchGradeScope === 'regrade_keep_individual'
+        ? proc.studentGroups.filter((g) => !isIndividualGradedSubmission(g.latest))
+        : proc.studentGroups;
+
+    if (targetGroups.length === 0) {
+      showFeedback(
+        'error',
+        batchGradeScope === 'pending_only'
+          ? 'Todas as entregas desta avaliação já possuem correção. Escolha recorrigir todas ou mantendo individuais.'
+          : 'Nenhuma entrega elegível para recorreção com o escopo escolhido.'
+      );
       return;
     }
+
+    const strictnessMeta = AUTO_GRADE_STRICTNESS_META[batchGradeStrictness];
 
     try {
       setIsBatchGrading(true);
       setBatchGradeProgress({
         done: 0,
-        total: pendingGroups.length,
-        currentStudentName: pendingGroups[0]?.studentName,
+        total: targetGroups.length,
+        currentStudentName: targetGroups[0]?.studentName,
       });
       const updatedMap = new Map<string, Partial<SavedScriptItem>>();
+      const batchFeedbackText = `Correção automática em lote • Critério ${strictnessMeta.label} (pendente de revisão/publicação).`;
 
-      for (let i = 0; i < pendingGroups.length; i++) {
-        const grp = pendingGroups[i];
+      for (let i = 0; i < targetGroups.length; i++) {
+        const grp = targetGroups[i];
         const sub = grp.latest;
         setBatchGradeProgress({
           done: i,
-          total: pendingGroups.length,
+          total: targetGroups.length,
           currentStudentName: grp.studentName,
         });
         // Cede um frame para o navegador renderizar o avanço da barra entre execuções síncronas
@@ -2004,10 +2051,12 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
           studentSql: sub.content,
           answerKeySql: batchGradeAnswerKeySql,
           setupDatabaseScripts: classDbMaterials.map((d) => d.content),
+          strictness: batchGradeStrictness,
+          gradingOrigin: 'batch',
         });
         await gradeExamSubmission(sub.id, {
           grade: details.score,
-          teacherFeedback: 'Correção automática em lote (pendente de revisão/publicação).',
+          teacherFeedback: batchFeedbackText,
           gradedBy: user.uid,
           gradePublished: false,
           autoGradeDetails: details,
@@ -2015,12 +2064,12 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         updatedMap.set(sub.id, {
           grade: details.score,
           gradePublished: false,
-          teacherFeedback: 'Correção automática em lote (pendente de revisão/publicação).',
+          teacherFeedback: batchFeedbackText,
           autoGradeDetails: details,
         });
         setBatchGradeProgress({
           done: i + 1,
-          total: pendingGroups.length,
+          total: targetGroups.length,
           currentStudentName: grp.studentName,
         });
       }
@@ -2028,6 +2077,13 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
       setSubmissions((prev) =>
         prev.map((s) => (updatedMap.has(s.id) ? { ...s, ...updatedMap.get(s.id)! } : s))
       );
+
+      const scopeSummary =
+        batchGradeScope === 'pending_only'
+          ? 'apenas pendentes'
+          : batchGradeScope === 'regrade_keep_individual'
+          ? `recorreção mantendo ${proc.individualGradedCount} individual(is)`
+          : 'recorreção completa (incluindo individuais)';
 
       await logExamAuditEvent({
         classId: selectedClass.id,
@@ -2037,13 +2093,13 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         actorEmail: actorInfo.email,
         examSessionId: proc.id,
         examSessionLabel: proc.label,
-        details: `Correção em lote concluída em "${proc.label}": ${pendingGroups.length} entrega(s) pendente(s) corrigida(s) em modo Rascunho (entregas já corrigidas foram mantidas).`,
+        details: `Correção em lote concluída em "${proc.label}" (${strictnessMeta.label} • ${scopeSummary}): ${targetGroups.length} entrega(s) processada(s) em modo Rascunho.`,
       });
 
       setBatchGradeSessionId(null);
       showFeedback(
         'success',
-        `${pendingGroups.length} entrega(s) pendente(s) corrigida(s) em Rascunho! Revise em "Resultados & PDF" ou publique quando desejar.`
+        `${targetGroups.length} entrega(s) corrigida(s) com critério ${strictnessMeta.label}! Revise em "Resultados & PDF" ou publique quando desejar.`
       );
     } catch (err: any) {
       showFeedback('error', 'Erro na correção em lote: ' + (err?.message || 'Erro'));
@@ -3573,6 +3629,15 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
                                             Máx: {proc.maxScore} pts
                                           </span>
+                                          {proc.gradingCriterionSummary && (
+                                            <span
+                                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border inline-flex items-center gap-1 ${proc.gradingCriterionSummary.badgeClass}`}
+                                              title="Critério de auto-correção aplicado nesta avaliação"
+                                            >
+                                              <span className="material-symbols-outlined text-[12px]">tune</span>
+                                              <span>{proc.gradingCriterionSummary.label}</span>
+                                            </span>
+                                          )}
                                         </div>
                                       )}
                                       <p className="text-[11px] text-[var(--text-muted)] font-mono">
@@ -3738,6 +3803,15 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
                                   Máx: 100 pts
                                 </span>
+                                {activeSelectedExamProcess.gradingCriterionSummary && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border inline-flex items-center gap-1 ${activeSelectedExamProcess.gradingCriterionSummary.badgeClass}`}
+                                    title="Critério de auto-correção aplicado nas entregas corrigidas desta avaliação"
+                                  >
+                                    <span className="material-symbols-outlined text-[12px]">tune</span>
+                                    <span>{activeSelectedExamProcess.gradingCriterionSummary.label}</span>
+                                  </span>
+                                )}
                               </div>
                               <p className="text-[10px] text-[var(--text-muted)]">
                                 {activeSelectedExamProcess.uniqueStudentsCount} aluno(s) •{' '}
@@ -3748,15 +3822,22 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {activeSelectedExamProcess.pendingGradingCount > 0 && (
+                            {activeSelectedExamProcess.studentGroups.length > 0 && (
                               <button
                                 type="button"
                                 onClick={() => openBatchGradeModal(activeSelectedExamProcess.id)}
                                 className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 to-emerald-600 hover:opacity-95 text-white text-[11px] font-bold cursor-pointer shadow flex items-center gap-1.5"
+                                title={
+                                  activeSelectedExamProcess.pendingGradingCount > 0
+                                    ? 'Executar auto-correção nas entregas pendentes ou recorrigir a turma'
+                                    : 'Executar nova auto-correção em lote escolhendo critério e se mantém correções individuais'
+                                }
                               >
                                 <span className="material-symbols-outlined text-[14px]">auto_fix_high</span>
                                 <span>
-                                  Corrigir Todas ({activeSelectedExamProcess.pendingGradingCount} pendente(s))
+                                  {activeSelectedExamProcess.pendingGradingCount > 0
+                                    ? `Corrigir Todas (${activeSelectedExamProcess.pendingGradingCount} pendente(s))`
+                                    : `Corrigir Todas Novamente (${activeSelectedExamProcess.uniqueStudentsCount})`}
                                 </span>
                               </button>
                             )}
@@ -3912,16 +3993,36 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                         </td>
                                         <td className="px-4 py-3 whitespace-nowrap">
                                           {graded ? (
-                                            <span
-                                              className={`inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1 rounded-lg text-[11px] font-black border ${getGradeBadgeClasses(
-                                                Number(sub.grade)
-                                              )}`}
-                                            >
-                                              <span>{Number(sub.grade).toFixed(1)} / 100</span>
-                                              <span className="text-[9.5px] font-bold opacity-85 uppercase tracking-tight">
-                                                {sub.gradePublished ? '✓' : 'Rascunho'}
+                                            <div className="inline-flex items-center gap-1.5 flex-wrap">
+                                              <span
+                                                className={`inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1 rounded-lg text-[11px] font-black border ${getGradeBadgeClasses(
+                                                  Number(sub.grade)
+                                                )}`}
+                                              >
+                                                <span>{Number(sub.grade).toFixed(1)} / 100</span>
+                                                <span className="text-[9.5px] font-bold opacity-85 uppercase tracking-tight">
+                                                  {sub.gradePublished ? '✓' : 'Rascunho'}
+                                                </span>
                                               </span>
-                                            </span>
+                                              {sub.autoGradeDetails?.strictness && (
+                                                <span
+                                                  className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-bold border ${
+                                                    AUTO_GRADE_STRICTNESS_META[sub.autoGradeDetails.strictness].badgeClass
+                                                  }`}
+                                                  title={`Critério: ${AUTO_GRADE_STRICTNESS_META[sub.autoGradeDetails.strictness].label}`}
+                                                >
+                                                  {AUTO_GRADE_STRICTNESS_META[sub.autoGradeDetails.strictness].label}
+                                                </span>
+                                              )}
+                                              {isIndividualGradedSubmission(sub) && (
+                                                <span
+                                                  className="px-1.5 py-0.5 rounded-md text-[9.5px] font-bold border bg-amber-500/15 text-amber-300 border-amber-500/35"
+                                                  title="Correção revisada ou executada individualmente"
+                                                >
+                                                  Individual
+                                                </span>
+                                              )}
+                                            </div>
                                           ) : (
                                             <span className="inline-flex items-center whitespace-nowrap px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35">
                                               Em correção
@@ -6249,13 +6350,20 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         />
       )}
 
-      {/* MODAL DE CONFIRMAÇÃO: CORRIGIR TODAS AS PENDENTES */}
+      {/* MODAL DE CONFIRMAÇÃO: CORRIGIR TODAS / RECORRIGIR EM LOTE */}
       {batchGradeSessionId && (() => {
         const proc = mergedExamProcesses.find((p) => p.id === batchGradeSessionId);
         if (!proc) return null;
+        const batchEligibleCount = Math.max(0, proc.studentGroups.length - proc.individualGradedCount);
+        const targetCount =
+          batchGradeScope === 'pending_only'
+            ? proc.pendingGradingCount
+            : batchGradeScope === 'regrade_keep_individual'
+            ? batchEligibleCount
+            : proc.studentGroups.length;
         return (
           <div className="fixed inset-0 z-[99999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
-            <div className="bg-[var(--bg-surface)] border border-purple-500/40 rounded-3xl w-full max-w-2xl shadow-2xl p-6 space-y-4">
+            <div className="bg-[var(--bg-surface)] border border-purple-500/40 rounded-3xl w-full max-w-2xl max-h-[92vh] overflow-y-auto shadow-2xl p-6 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
                   <div className="w-10 h-10 rounded-xl bg-purple-500/15 text-purple-400 flex items-center justify-center">
@@ -6263,10 +6371,14 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                      Corrigir Todas as Entregas Pendentes?
+                      {proc.pendingGradingCount === 0
+                        ? 'Corrigir Todas as Entregas Novamente?'
+                        : 'Corrigir Entregas em Lote'}
                     </h3>
                     <p className="text-[11px] text-[var(--text-muted)]">
-                      {proc.label} • <strong>{proc.pendingGradingCount}</strong> pendente(s) ({proc.gradedCount} já corrigida(s) serão preservada(s))
+                      {proc.label} • <strong>{proc.uniqueStudentsCount}</strong> aluno(s) •{' '}
+                      <strong>{proc.pendingGradingCount}</strong> pendente(s) •{' '}
+                      <strong>{proc.individualGradedCount}</strong> correção(ões) individual(is)
                     </p>
                   </div>
                 </div>
@@ -6280,8 +6392,109 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                 </button>
               </div>
 
+              {/* 1. Nível de Auto-Correção */}
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-[var(--text-primary)]">
+                  1. Nível de Rigor da Auto-Correção:
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {(['lenient', 'normal', 'strict'] as AutoGradeStrictness[]).map((level) => {
+                    const meta = AUTO_GRADE_STRICTNESS_META[level];
+                    const selected = batchGradeStrictness === level;
+                    return (
+                      <button
+                        key={level}
+                        type="button"
+                        disabled={isBatchGrading}
+                        onClick={() => setBatchGradeStrictness(level)}
+                        className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-60 ${
+                          selected
+                            ? level === 'lenient'
+                              ? 'bg-sky-500/15 border-sky-500 shadow-sm'
+                              : level === 'strict'
+                              ? 'bg-rose-500/15 border-rose-500 shadow-sm'
+                              : 'bg-purple-500/15 border-purple-500 shadow-sm'
+                            : 'bg-[var(--bg-primary)] border-[var(--border-color)] hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-extrabold text-[var(--text-primary)]">
+                            {meta.label}
+                          </span>
+                          {selected && (
+                            <span className="material-symbols-outlined text-[15px] text-emerald-400">
+                              check_circle
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[10.5px] text-[var(--text-secondary)] mt-1 leading-snug">
+                          {meta.description}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 2. Escopo sobre correções já existentes */}
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-[var(--text-primary)]">
+                  2. Correções Existentes ({proc.gradedCount} já corrigida(s)):
+                </label>
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    disabled={isBatchGrading || proc.pendingGradingCount === 0}
+                    onClick={() => setBatchGradeScope('pending_only')}
+                    className={`w-full px-3 py-2 rounded-xl border text-left text-xs flex items-center justify-between gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                      batchGradeScope === 'pending_only'
+                        ? 'bg-purple-500/15 border-purple-500 text-[var(--text-primary)]'
+                        : 'bg-[var(--bg-primary)] border-[var(--border-color)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <span>
+                      <strong>Apenas entregas pendentes</strong> (mantém todas as {proc.gradedCount} já corrigidas)
+                    </span>
+                    <span className="font-mono font-bold shrink-0">{proc.pendingGradingCount}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isBatchGrading || batchEligibleCount === 0}
+                    onClick={() => setBatchGradeScope('regrade_keep_individual')}
+                    className={`w-full px-3 py-2 rounded-xl border text-left text-xs flex items-center justify-between gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                      batchGradeScope === 'regrade_keep_individual'
+                        ? 'bg-amber-500/15 border-amber-500 text-[var(--text-primary)]'
+                        : 'bg-[var(--bg-primary)] border-[var(--border-color)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <span>
+                      <strong>Recorrigir mantendo correções individuais</strong> (preserva {proc.individualGradedCount} individual(is))
+                    </span>
+                    <span className="font-mono font-bold shrink-0">{batchEligibleCount}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isBatchGrading || proc.studentGroups.length === 0}
+                    onClick={() => setBatchGradeScope('regrade_all')}
+                    className={`w-full px-3 py-2 rounded-xl border text-left text-xs flex items-center justify-between gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                      batchGradeScope === 'regrade_all'
+                        ? 'bg-rose-500/15 border-rose-500 text-[var(--text-primary)]'
+                        : 'bg-[var(--bg-primary)] border-[var(--border-color)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <span>
+                      <strong>Limpar e recorrigir todas</strong> (recalcula inclusive as {proc.individualGradedCount} individuais)
+                    </span>
+                    <span className="font-mono font-bold shrink-0">{proc.studentGroups.length}</span>
+                  </button>
+                </div>
+              </div>
+
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 leading-relaxed">
-                As notas geradas serão salvas inicialmente como <strong>Rascunho</strong> para você revisar na tabela/gráficos ou editar individualmente antes de publicar para os alunos. Quem já foi corrigido individualmente <strong>não</strong> será alterado.
+                As notas geradas serão salvas inicialmente como <strong>Rascunho</strong> com o critério{' '}
+                <strong>{AUTO_GRADE_STRICTNESS_META[batchGradeStrictness].label}</strong> para revisão antes de publicar aos alunos.
               </div>
 
               {classExamMaterials.length > 0 && (
@@ -6316,7 +6529,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                   Gabarito SQL (cada comando separado por ;)
                 </label>
                 <textarea
-                  rows={6}
+                  rows={5}
                   disabled={isBatchGrading}
                   value={batchGradeAnswerKeySql}
                   onChange={(e) => setBatchGradeAnswerKeySql(e.target.value)}
@@ -6370,11 +6583,13 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={isBatchGrading || !batchGradeAnswerKeySql.trim()}
+                  disabled={isBatchGrading || !batchGradeAnswerKeySql.trim() || targetCount === 0}
                   onClick={handleBatchGradeConfirm}
                   className="px-5 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-emerald-600 text-white font-bold text-xs shadow cursor-pointer disabled:opacity-45"
                 >
-                  {isBatchGrading ? 'Corrigindo...' : `Confirmar e Corrigir (${proc.pendingGradingCount})`}
+                  {isBatchGrading
+                    ? 'Corrigindo...'
+                    : `Confirmar e Corrigir (${targetCount})`}
                 </button>
               </div>
             </div>

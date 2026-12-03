@@ -314,12 +314,17 @@ export interface AutoGradeQueryDetail {
   error?: string;
 }
 
+export type AutoGradeStrictness = 'lenient' | 'normal' | 'strict';
+export type GradingOrigin = 'batch' | 'individual';
+
 export interface AutoGradeDetails {
   totalQueries: number;
   passedQueries: number;
   partialQueries?: number;
   maxScore?: number; // 100
   score: number; // 0 a 100
+  strictness?: AutoGradeStrictness;
+  gradingOrigin?: GradingOrigin;
   items: AutoGradeQueryDetail[];
 }
 

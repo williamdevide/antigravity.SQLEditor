@@ -1,9 +1,17 @@
 import React, { useState, useEffect } from 'react';
-import { autoGradeStudentSubmission } from '../services/autoGraderService';
+import {
+  autoGradeStudentSubmission,
+  AUTO_GRADE_STRICTNESS_META,
+} from '../services/autoGraderService';
 import { gradeExamSubmission } from '../services/scriptService';
 import { formatStudentDisplayName } from '../utils/studentNameFormatter';
 import { getGradeBadgeClasses } from '../utils/examAnalytics';
-import type { SavedScriptItem, AutoGradeDetails, AutoGradeQueryDetail } from '../types';
+import type {
+  SavedScriptItem,
+  AutoGradeDetails,
+  AutoGradeQueryDetail,
+  AutoGradeStrictness,
+} from '../types';
 
 interface ExamGradingModalProps {
   submission: SavedScriptItem;
@@ -51,6 +59,9 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
   const [autoDetails, setAutoDetails] = useState<AutoGradeDetails | undefined>(
     initialSubmission.autoGradeDetails || undefined
   );
+  const [selectedStrictness, setSelectedStrictness] = useState<AutoGradeStrictness>(
+    initialSubmission.autoGradeDetails?.strictness || 'normal'
+  );
   const [isSaving, setIsSaving] = useState(false);
 
   const isCurrentlyGraded = typeof currentSubmission.grade === 'number' && Number.isFinite(currentSubmission.grade);
@@ -71,6 +82,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
     setFeedback(currentSubmission.teacherFeedback || '');
     setGradePublished(currentSubmission.gradePublished ?? true);
     setAutoDetails(currentSubmission.autoGradeDetails || undefined);
+    setSelectedStrictness(currentSubmission.autoGradeDetails?.strictness || 'normal');
     setShowAnswerKeyEditor(!currentSubmission.autoGradeDetails);
   }, [currentSubmission]);
 
@@ -86,6 +98,8 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
       studentSql: currentSubmission.content,
       answerKeySql,
       setupDatabaseScripts: classDatabaseScripts.map((d) => d.content),
+      strictness: selectedStrictness,
+      gradingOrigin: 'individual',
     });
     setAutoDetails(details);
     setGrade(String(details.score));
@@ -140,19 +154,26 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
     try {
       setIsSaving(true);
       const numericGrade = Math.max(0, Math.min(100, Number(grade) || 0));
+      const finalAutoDetails: AutoGradeDetails | undefined = autoDetails
+        ? {
+            ...autoDetails,
+            strictness: autoDetails.strictness || selectedStrictness,
+            gradingOrigin: 'individual',
+          }
+        : undefined;
       await gradeExamSubmission(currentSubmission.id, {
         grade: numericGrade,
         teacherFeedback: feedback,
         gradedBy: teacherUid,
         gradePublished,
-        autoGradeDetails: autoDetails,
+        autoGradeDetails: finalAutoDetails,
       });
       onSaved({
         submissionId: currentSubmission.id,
         grade: numericGrade,
         gradePublished,
         teacherFeedback: feedback,
-        autoGradeDetails: autoDetails,
+        autoGradeDetails: finalAutoDetails,
       });
     } catch (err: any) {
       alert('Erro ao salvar avaliação e nota: ' + (err?.message || 'Tente novamente'));
@@ -291,7 +312,32 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-0.5 gap-0.5">
+                  {(['lenient', 'normal', 'strict'] as AutoGradeStrictness[]).map((level) => {
+                    const meta = AUTO_GRADE_STRICTNESS_META[level];
+                    const active = selectedStrictness === level;
+                    return (
+                      <button
+                        key={level}
+                        type="button"
+                        onClick={() => setSelectedStrictness(level)}
+                        title={meta.description}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                          active
+                            ? level === 'lenient'
+                              ? 'bg-sky-600 text-white shadow'
+                              : level === 'strict'
+                              ? 'bg-rose-600 text-white shadow'
+                              : 'bg-purple-600 text-white shadow'
+                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        {meta.label}
+                      </button>
+                    );
+                  })}
+                </div>
                 <button
                   type="button"
                   onClick={() => setShowAnswerKeyEditor((p) => !p)}
@@ -309,6 +355,10 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                 </button>
               </div>
             </div>
+            <p className="text-[10.5px] text-[var(--text-secondary)]">
+              <strong>Critério selecionado ({AUTO_GRADE_STRICTNESS_META[selectedStrictness].label}):</strong>{' '}
+              {AUTO_GRADE_STRICTNESS_META[selectedStrictness].description}
+            </p>
 
             {showAnswerKeyEditor && (
               <div className="space-y-2 pt-2 border-t border-[var(--border-color)]/60">
@@ -343,10 +393,19 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="font-bold text-purple-300">
-                    Análise por Questão ({autoDetails.totalQueries}{' '}
-                    {autoDetails.totalQueries === 1 ? 'questão' : 'questões'} • Peso:{' '}
-                    {(100 / Math.max(1, autoDetails.totalQueries)).toFixed(1)} pts/questão)
+                  <span className="font-bold text-purple-300 inline-flex items-center gap-2 flex-wrap">
+                    <span>
+                      Análise por Questão ({autoDetails.totalQueries}{' '}
+                      {autoDetails.totalQueries === 1 ? 'questão' : 'questões'} • Peso:{' '}
+                      {(100 / Math.max(1, autoDetails.totalQueries)).toFixed(1)} pts/questão)
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        AUTO_GRADE_STRICTNESS_META[autoDetails.strictness || 'normal'].badgeClass
+                      }`}
+                    >
+                      Critério: {AUTO_GRADE_STRICTNESS_META[autoDetails.strictness || 'normal'].label}
+                    </span>
                   </span>
                   <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[10.5px] font-bold">
                     ✓ {autoDetails.passedQueries} correta(s)

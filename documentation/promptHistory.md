@@ -4722,3 +4722,22 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Aplicado fundo limpo `bg-[var(--bg-secondary)]`, cabeçalho com `text-[var(--text-primary)]`, zebrado sutil `even:bg-[var(--bg-primary)]/45` e pílulas individuais padronizadas por questão (`min-w-[44px] px-1.5 py-0.5 rounded-md font-mono font-bold tabular-nums border`) com fundo/borda contrastados.
 3. **Testes (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionado teste `13.6` validando o contraste WCAG AAA no `index.css` e as pílulas/zebrado no `ExamResultsAnalyticsModal.tsx`.
+
+---
+
+### Prompt 66
+> `/agente-orquestrador /grill-me /goal depois que executo um corrigir todas, o botão corigir todas sumiu, quero que ele continue aparecendo e se clicar de novo ele pergunta se realmente quero corrigir todos novamente, e se quero manter correções individuais ou limpar elas também. alem disso, gostaria de na hora da correção ter 3 niveis de auto-correção (Leve, Normal e Rigoroso), considere o atual como Normal, o rigoroso pontua menos em caso de erros, e o leve considera da melhor forma o que os alunos conseguiram desenvolver. no card enviado onde apareceu Corrigido V e Max: 100 pts, pode exibir mais um shape com o criterio utilizado.`
+
+**Decisões `/grill-me` aprovadas:**
+- **Calibração (A1):** Normal preserva a fórmula atual (`15% verbo + 15% execução + 40% estrutura + 30% saída`); Rigoroso prioriza saída fiel (`55% saída + 30% estrutura + 15% verbo/execução`, teto `35%` se houver erro de sintaxe); Leve valoriza o SQL desenvolvido (`55% estrutura + 20% verbo + 25% execução/saída`, tolerância extra a erro de sintaxe e piso `15%` quando houver lógica SQL estruturada). Acerto exato = 100% em todos.
+- **Escopo e UI (A1):** Botão `Corrigir Todas` sempre visível com entregas (`Corrigir Todas Novamente`), seletor de 3 níveis tanto em `Corrigir Todas` quanto na Correção Individual (`ExamGradingModal.tsx`), 3 opções de escopo no modal em lote (Só pendentes / Recorrigir mantendo individuais / Limpar e recorrigir todas) e shape **`Critério: ...`** no card da avaliação, no cabeçalho selecionado e na tabela de entregas.
+
+**Ações Executadas:**
+1. **Tipos & Motor (`frontend/src/types/index.ts`, `frontend/src/services/autoGraderService.ts`):**
+   - Adicionados `AutoGradeStrictness` (`'lenient' | 'normal' | 'strict'`), `GradingOrigin` (`'batch' | 'individual'`), `AUTO_GRADE_STRICTNESS_META`, `isIndividualGradedSubmission` e `summarizeExamGradingStrictness`, além de `strictness` e `gradingOrigin` opcionais em `AutoGradeDetails`.
+   - Implementada calibração `Leve`, `Normal` e `Rigoroso` em `evaluateQuestionProportional` e `autoGradeStudentSubmission`.
+2. **Correção Individual & Lote (`ExamGradingModal.tsx`, `TeacherPanelView.tsx`):**
+   - Adicionado seletor `Leve | Normal | Rigoroso` + badge do critério na Correção Individual.
+   - Mantido o botão `Corrigir Todas` / `Corrigir Todas Novamente` visível após correção completa, com confirmação de recorreção em lote escolhendo nível de rigor e escopo (`pending_only`, `regrade_keep_individual`, `regrade_all`) e exibição do shape `Critério: ...` no card e cabeçalho.
+3. **Testes (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionados testes `14.1` e `14.2` cobrindo calibração dos 3 níveis, proteção a correções individuais, resumo de critério e UI.
