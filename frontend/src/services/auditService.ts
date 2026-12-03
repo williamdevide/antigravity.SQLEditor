@@ -7,6 +7,7 @@ import {
   limit,
 } from 'firebase/firestore';
 import { db } from './firebase';
+import { trackFirestoreOp } from './firestoreTelemetryService';
 import type { SystemEventItem, SystemEventType } from '../types';
 
 /**
@@ -22,6 +23,7 @@ export async function logSystemEvent(
 
   try {
     await addDoc(collection(db, 'system_events'), eventPayload);
+    trackFirestoreOp('write', 1, 'audit');
   } catch (err) {
     console.warn('[AuditService] Aviso: Falha ao persistir evento no Firestore:', err);
   }
@@ -38,6 +40,7 @@ export async function getAllSystemEvents(maxResults: number = 300): Promise<Syst
       limit(maxResults)
     );
     const snap = await getDocs(q);
+    trackFirestoreOp('read', Math.max(1, snap.size), 'audit');
     const events: SystemEventItem[] = [];
     snap.forEach((d) => {
       events.push({

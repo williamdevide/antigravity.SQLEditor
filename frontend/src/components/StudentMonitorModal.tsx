@@ -74,10 +74,14 @@ export const StudentMonitorModal: React.FC<StudentMonitorModalProps> = ({
   const [feedbackText, setFeedbackText] = useState<string>('');
   const [isSavingGrade, setIsSavingGrade] = useState(false);
   const [showGrader, setShowGrader] = useState(false);
+  const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
 
-  // Assina diretamente o estado ao vivo do aluno para garantir atualização em tempo real
   useEffect(() => {
     setDirectLiveState(liveState);
+  }, [liveState]);
+
+  // Assina diretamente o estado ao vivo do aluno apenas por turma + UID (sem re-assinar a cada update)
+  useEffect(() => {
     if (!classId || !studentUid) return;
     const unsub = subscribeToOwnLiveState(classId, studentUid, (state) => {
       if (state) {
@@ -85,7 +89,7 @@ export const StudentMonitorModal: React.FC<StudentMonitorModalProps> = ({
       }
     });
     return () => unsub();
-  }, [classId, studentUid, liveState]);
+  }, [classId, studentUid]);
 
   const effectiveLiveState = directLiveState || liveState;
   const tabs = effectiveLiveState?.tabs || [];
@@ -499,6 +503,44 @@ export const StudentMonitorModal: React.FC<StudentMonitorModalProps> = ({
                       </p>
                     )}
                     <p className="text-[var(--text-secondary)] leading-snug">{alertItem.details}</p>
+                    {alertItem.clipboardContent && (
+                      <div className="p-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] space-y-1">
+                        <span className="text-[9.5px] font-bold uppercase text-amber-300 block">
+                          Conteúdo na Área de Transferência:
+                        </span>
+                        <pre className="font-mono text-[10px] text-[var(--text-primary)] whitespace-pre-wrap break-all max-h-24 overflow-y-auto">
+                          {alertItem.clipboardContent}
+                        </pre>
+                      </div>
+                    )}
+                    {alertItem.screenshotDataUrl && (
+                      <div className="space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => setLightboxImageUrl(alertItem.screenshotDataUrl || null)}
+                          className="w-full rounded-lg overflow-hidden border border-[var(--border-color)] hover:border-purple-400 cursor-pointer block"
+                        >
+                          <img
+                            src={alertItem.screenshotDataUrl}
+                            alt="Print da evidência anti-trapaça"
+                            className="w-full h-24 object-cover"
+                          />
+                        </button>
+                        <span className="text-[9.5px] text-[var(--text-muted)] block">
+                          Origem: {alertItem.screenshotSource === 'screen_share' ? 'Captura de Tela' : 'Snapshot da Aba'} (clique para ampliar)
+                        </span>
+                      </div>
+                    )}
+                    {alertItem.examSqlSnapshot && (
+                      <details className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] p-1.5">
+                        <summary className="text-[10px] font-semibold text-sky-300 cursor-pointer">
+                          Ver código da prova neste momento ({alertItem.activeTabTitle || 'Aba'})
+                        </summary>
+                        <pre className="mt-1 font-mono text-[10px] text-[var(--text-secondary)] whitespace-pre-wrap max-h-28 overflow-y-auto">
+                          {alertItem.examSqlSnapshot}
+                        </pre>
+                      </details>
+                    )}
                     {!alertItem.acknowledged && onAcknowledgeAlert && (
                       <div className="flex justify-end pt-1">
                         <button
@@ -517,6 +559,30 @@ export const StudentMonitorModal: React.FC<StudentMonitorModalProps> = ({
           </div>
         </div>
       </div>
+
+      {lightboxImageUrl && (
+        <div
+          className="fixed inset-0 z-[100000] bg-black/90 flex items-center justify-center p-4"
+          onClick={() => setLightboxImageUrl(null)}
+        >
+          <div className="max-w-5xl w-full space-y-2" onClick={(e) => e.stopPropagation()}>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setLightboxImageUrl(null)}
+                className="px-3 py-1 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
+              >
+                Fechar Print
+              </button>
+            </div>
+            <img
+              src={lightboxImageUrl}
+              alt="Evidência ampliada"
+              className="w-full max-h-[82vh] object-contain rounded-2xl border border-white/20"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

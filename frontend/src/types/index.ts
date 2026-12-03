@@ -216,6 +216,9 @@ export interface ClassItem {
   activeExamSessionLabel?: string | null; // Rótulo da avaliação ativa (ex.: "Avaliação 22/11 16:30")
   activeExamStartedAt?: string | null; // Timestamp ISO de início da avaliação ativa
   activeExamDurationMinutes?: number | null; // Duração prevista em minutos
+  activeExamTimeoutPolicy?: 'extra_time' | 'auto_close' | null; // Comportamento ao esgotar o cronômetro
+  activeExamRequireScreenCapture?: boolean | null; // Solicita compartilhamento de tela híbrido para prints
+  activeExamTotalQuestions?: number | null; // Total esperado de questões na avaliação ativa
   activeExamEndedAt?: string | null; // Timestamp de encerramento manual pelo professor
   lastEndedExamSessionId?: string | null; // Última avaliação encerrada para liberar menu de entregues
   examAutoOpenScriptIds?: string[] | null; // IDs de exemplos e provas selecionados para abrir automaticamente no Modo Avaliação
@@ -285,6 +288,9 @@ export interface ExamSessionItem {
   startedAt: string;
   endedAt?: string | null;
   durationMinutes?: number | null;
+  timeoutPolicy?: 'extra_time' | 'auto_close' | null;
+  requireScreenCapture?: boolean | null;
+  totalQuestions?: number | null;
   maxScore: number; // sempre 100
   examScriptIds?: string[];
   autoOpenScriptIds?: string[];
@@ -340,6 +346,9 @@ export interface SavedScriptItem {
   autoGradeDetails?: AutoGradeDetails | null;
   isTemporary?: boolean; // Backup automático antes de iniciar o modo avaliação
   submittedAt?: string; // Data/hora formal da entrega da avaliação
+  submittedInExtraTime?: boolean | null; // Indica se foi entregue após o tempo regular (tempo extra)
+  extraTimeMinutes?: number | null; // Minutos excedentes no momento da entrega
+  forcedSubmission?: boolean | null; // Indica se foi entrega forçada pelo encerramento automático
   examSessionId?: string | null; // Vínculo da sessão de prova
   examSessionLabel?: string | null;
   submissionVersion?: number | null; // Versão sequencial da entrega (1, 2, 3...)
@@ -351,6 +360,8 @@ export interface SavedScriptItem {
 export type ExamAuditAction =
   | 'EXAM_CREATED'
   | 'EXAM_ENDED'
+  | 'EXAM_AUTO_ENDED'
+  | 'EXAM_REOPENED_FOR_STUDENT'
   | 'EXAM_RENAMED'
   | 'EXAM_DELETED'
   | 'SUBMISSION_GRADED'
@@ -359,6 +370,7 @@ export type ExamAuditAction =
   | 'BATCH_GRADED'
   | 'GRADES_PUBLISHED_BATCH'
   | 'SUBMISSION_MANUAL_CREATED'
+  | 'SUBMISSION_FORCED_TIMEOUT'
   | 'SUBMISSION_DELETED'
   | 'BACKUP_EXPORTED'
   | 'BACKUP_IMPORTED'
@@ -454,6 +466,11 @@ export interface ExamAlertItem {
   acknowledged?: boolean;
   examSessionId?: string | null;
   examSessionLabel?: string | null;
+  clipboardContent?: string | null; // Conteúdo capturado da área de transferência em colagem/arraste bloqueado
+  screenshotDataUrl?: string | null; // Print JPEG compacto em base64 para ocorrências visuais
+  screenshotSource?: 'screen_share' | 'dom_canvas' | null; // Origem do print capturado
+  examSqlSnapshot?: string | null; // Cópia do SQL atual da prova do aluno no instante do alerta
+  activeTabTitle?: string | null;
 }
 
 export interface StudentLiveTabSnapshot {
@@ -478,6 +495,29 @@ export interface StudentLiveStateItem {
   isFrozen?: boolean;
   frozenMessage?: string;
   violationCount: number;
+  examSessionId?: string | null;
+  examStudentStatus?: 'in_progress' | 'submitted' | 'reopened' | null;
+  examSubmittedAt?: string | null;
+  examReopenedAt?: string | null;
+  examReopenedBy?: string | null;
+  answeredQuestions?: number | null;
+  totalQuestions?: number | null;
+  updatedAt: string;
+}
+
+export interface FirestoreHourlyBucket {
+  reads: number;
+  writes: number;
+  deletes: number;
+}
+
+export interface FirestoreDailyMetricsDoc {
+  dateKey: string; // YYYY-MM-DD
+  reads: number;
+  writes: number;
+  deletes: number;
+  hours: Record<string, FirestoreHourlyBucket>; // '00'..'23'
+  byFeature?: Record<string, number>;
   updatedAt: string;
 }
 

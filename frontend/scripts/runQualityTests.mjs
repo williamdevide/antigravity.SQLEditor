@@ -64,6 +64,12 @@ const examAnalytics = await import(
 const nameFormatter = await import(
   pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/studentNameFormatter.ts')).href
 );
+const examProgress = await import(
+  pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/examProgress.ts')).href
+);
+const adminAlarmAudio = await import(
+  pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/adminAlarmAudio.ts')).href
+);
 
 let passedCount = 0;
 let failedCount = 0;
@@ -743,6 +749,156 @@ await runTest('10.10 ExamGradingModal iguala a altura entre SQL do Aluno e Gabar
   assert.ok(colMatches.length >= 2, 'Ambas as colunas devem usar flex-col h-full');
   const preMatches = snippet.match(/<pre className="flex-1 /g) || [];
   assert.ok(preMatches.length >= 2, 'Ambos os blocos <pre> devem esticar com flex-1');
+});
+
+await runTest('11.1 examClipboardGuard normaliza NBSP/whitespace e evita falsos positivos em cópia interna', () => {
+  clipboardGuard.clearInternalClipboard();
+  clipboardGuard.recordInternalClipboard('SELECT   id,\u00A0nome FROM alunos;\r\n');
+  assert.equal(clipboardGuard.isAllowedInternalPaste('SELECT id, nome FROM alunos;\n'), true);
+  assert.equal(clipboardGuard.isAllowedInternalPaste('SELECT nome FROM alunos;'), false);
+  clipboardGuard.recordInternalClipboard('SELECT a.id FROM tb_a a WHERE a.ativo = 1;');
+  assert.equal(clipboardGuard.isAllowedInternalPaste('FROM tb_a a WHERE a.ativo = 1'), true);
+  clipboardGuard.clearInternalClipboard();
+});
+
+await runTest('11.2 examProgress calcula questões esperadas, respondidas e faltantes sem comentários', () => {
+  const fromKey = examProgress.countExpectedExamQuestions([
+    {
+      category: 'exam',
+      content: '-- Questão 1\n-- Questão 2',
+      answerKeySql: '-- Q1\nSELECT * FROM A;\n-- Q2\nSELECT * FROM B;\n/* Q3 */\nSELECT * FROM C;',
+    },
+  ]);
+  assert.equal(fromKey, 3);
+
+  const fromMarkers = examProgress.countExpectedExamQuestions([
+    {
+      category: 'exam',
+      content: '-- Questão 1: liste tudo\n-- Questão 2: filtre\n-- Questão 3: ordene\n-- Questão 4: agrupe',
+      answerKeySql: '',
+    },
+  ]);
+  assert.equal(fromMarkers, 4);
+
+  const prog = examProgress.computeStudentExamProgress(
+    '-- Questão 1\nSELECT * FROM A;\n-- Questão 2 ainda só comentário\nSELECT nome FROM B;',
+    4
+  );
+  assert.equal(prog.answeredQuestions, 2);
+  assert.equal(prog.remainingQuestions, 2);
+  assert.equal(prog.progressPercent, 50);
+});
+
+await runTest('11.3 adminAlarmAudio avalia corretamente estados ok, warning e critical de cota e saúde', () => {
+  const okEval = adminAlarmAudio.evaluateMonitoringAlarms({
+    todayReads: 10000,
+    todayWrites: 2000,
+    todayDeletes: 100,
+    dailyReadLimit: 50000,
+    dailyWriteLimit: 20000,
+    dailyDeleteLimit: 20000,
+    readsPerMin: 20,
+    healthStatus: 'online',
+  });
+  assert.equal(okEval.level, 'ok');
+
+  const warnEval = adminAlarmAudio.evaluateMonitoringAlarms({
+    todayReads: 34000,
+    todayWrites: 2000,
+    todayDeletes: 0,
+    dailyReadLimit: 50000,
+    dailyWriteLimit: 20000,
+    dailyDeleteLimit: 20000,
+    readsPerMin: 40,
+    healthStatus: 'online',
+  });
+  assert.equal(warnEval.level, 'warning');
+
+  const critEval = adminAlarmAudio.evaluateMonitoringAlarms({
+    todayReads: 44000,
+    todayWrites: 2000,
+    todayDeletes: 0,
+    dailyReadLimit: 50000,
+    dailyWriteLimit: 20000,
+    dailyDeleteLimit: 20000,
+    readsPerMin: 10,
+    healthStatus: 'online',
+  });
+  assert.equal(critEval.level, 'critical');
+
+  const offlineEval = adminAlarmAudio.evaluateMonitoringAlarms({
+    todayReads: 100,
+    todayWrites: 10,
+    todayDeletes: 0,
+    dailyReadLimit: 50000,
+    dailyWriteLimit: 20000,
+    dailyDeleteLimit: 20000,
+    readsPerMin: 0,
+    healthStatus: 'offline',
+  });
+  assert.equal(offlineEval.level, 'critical');
+});
+
+await runTest('11.4 Cota crítica P0: loop infinito em App.tsx removido e regras otimizadas antes de isAdmin()', () => {
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/App.tsx'), 'utf8');
+  assert.ok(!appSrc.includes('willBeInExam ||'), 'Condição || willBeInExam não pode existir (causava loop infinito de leituras)');
+  assert.ok(appSrc.includes('handleLoadPresetRef'), 'subscribeToClass deve usar handleLoadPresetRef sem reiniciar efeito');
+
+  const monitorSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/StudentMonitorModal.tsx'),
+    'utf8'
+  );
+  assert.ok(!monitorSrc.includes('}, [classId, studentUid, liveState]);'), 'StudentMonitorModal não deve depender de liveState para re-assinar');
+
+  const rulesSrc = fs.readFileSync(path.join(ROOT_DIR, 'firestore.rules'), 'utf8');
+  assert.ok(rulesSrc.includes('match /system_metrics_daily/{dateId}'));
+  const presenceUpdateIdx = rulesSrc.indexOf('match /class_presence/{presenceId}');
+  const presenceBlock = rulesSrc.slice(presenceUpdateIdx, presenceUpdateIdx + 900);
+  assert.ok(
+    presenceBlock.indexOf('resource.data.uid == request.auth.uid') < presenceBlock.indexOf('isAdmin()'),
+    'class_presence allow update deve testar dono antes de isAdmin() para evitar leitura fantasma'
+  );
+});
+
+await runTest('11.5 Política de tempo (extra_time/auto_close), saída/reabertura de prova e evidências configurados', () => {
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/App.tsx'), 'utf8');
+  const teacherSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'),
+    'utf8'
+  );
+  const realtimeSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/services/classroomRealtimeService.ts'),
+    'utf8'
+  );
+  assert.ok(appSrc.includes('exitExamModeToNormal'));
+  assert.ok(appSrc.includes('captureExamEvidenceScreenshot'));
+  assert.ok(appSrc.includes("examStudentStatus === 'reopened'"));
+  assert.ok(teacherSrc.includes('ExamLiveProgressPanel'));
+  assert.ok(teacherSrc.includes('activeExamTimeoutPolicy'));
+  assert.ok(teacherSrc.includes('clipboardContent'));
+  assert.ok(teacherSrc.includes('screenshotDataUrl'));
+  assert.ok(realtimeSrc.includes('reopenExamForStudent'));
+});
+
+await runTest('11.6 AdminMonitoringView (mobile-first, gráficos 24h e 15 dias) e ajuda OAuth Google SENAI presentes', () => {
+  const adminPanelSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/AdminPanelView.tsx'),
+    'utf8'
+  );
+  const adminMonSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/AdminMonitoringView.tsx'),
+    'utf8'
+  );
+  const authModalSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/AuthModal.tsx'),
+    'utf8'
+  );
+  assert.ok(adminPanelSrc.includes('AdminMonitoringView'));
+  assert.ok(adminMonSrc.includes('Consumo Diário por Hora'));
+  assert.ok(adminMonSrc.includes('Consumo dos Últimos 15 Dias'));
+  assert.ok(adminMonSrc.includes('playAdminAlarmTone'));
+  assert.ok(adminMonSrc.includes('Spark'));
+  assert.ok(authModalSrc.includes('Acesso bloqueado'));
 });
 
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);

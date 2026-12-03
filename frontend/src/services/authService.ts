@@ -24,6 +24,7 @@ import {
 import { auth, db, googleProvider } from './firebase';
 import type { UserProfile, UserRole, UserStatus } from '../types';
 import { logSystemEvent } from './auditService';
+import { trackFirestoreOp } from './firestoreTelemetryService';
 import { getClassByCode, requestJoinClass } from './classService';
 import { formatStudentDisplayName } from '../utils/studentNameFormatter';
 
@@ -111,6 +112,7 @@ export async function syncUserProfile(
   try {
     const userDocRef = doc(db, 'users', user.uid);
     const userDocSnap = await getDoc(userDocRef);
+    trackFirestoreOp('read', 1, 'user_profile');
 
     if (userDocSnap.exists()) {
       const data = userDocSnap.data() as UserProfile;
@@ -230,6 +232,7 @@ export async function syncUserProfile(
     };
 
     await setDoc(userDocRef, newProfile);
+    trackFirestoreOp('write', 1, 'user_profile');
 
     // Se aluno forneceu classCode válido, associa solicitação
     if (newProfile.role === 'aluno' && effectiveExtraData?.classCode && effectiveExtraData.classCode.trim()) {

@@ -7,11 +7,14 @@ import {
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { withFirestoreTimeout } from './firestoreUtils';
+import { trackFirestoreOp } from './firestoreTelemetryService';
 import type { ExamAuditAction, ExamAuditLogItem } from '../types';
 
 export const EXAM_AUDIT_ACTION_LABELS: Record<ExamAuditAction, string> = {
   EXAM_CREATED: 'Avaliação Iniciada',
   EXAM_ENDED: 'Avaliação Encerrada',
+  EXAM_AUTO_ENDED: 'Avaliação Encerrada Automaticamente',
+  EXAM_REOPENED_FOR_STUDENT: 'Avaliação Reaberta para Aluno',
   EXAM_RENAMED: 'Tag Renomeada',
   EXAM_DELETED: 'Avaliação Excluída',
   SUBMISSION_GRADED: 'Entrega Corrigida',
@@ -20,6 +23,7 @@ export const EXAM_AUDIT_ACTION_LABELS: Record<ExamAuditAction, string> = {
   BATCH_GRADED: 'Correção em Lote',
   GRADES_PUBLISHED_BATCH: 'Notas Publicadas em Lote',
   SUBMISSION_MANUAL_CREATED: 'Entrega Inserida Manualmente',
+  SUBMISSION_FORCED_TIMEOUT: 'Entrega Forçada (Tempo Esgotado)',
   SUBMISSION_DELETED: 'Entrega Excluída',
   BACKUP_EXPORTED: 'Backup Exportado',
   BACKUP_IMPORTED: 'Backup Reimportado',
@@ -64,6 +68,7 @@ export async function logExamAuditEvent(params: {
       8000,
       'registrar log da avaliação'
     );
+    trackFirestoreOp('write', 1, 'exam_logs');
   } catch (err) {
     console.warn('[ExamAuditService] Aviso ao gravar log de avaliação:', err);
   }
@@ -85,6 +90,7 @@ export function subscribeToClassExamLogs(
   return onSnapshot(
     q,
     (snap) => {
+      trackFirestoreOp('read', Math.max(1, snap.size), 'exam_logs');
       const list: ExamAuditLogItem[] = [];
       snap.forEach((d) => {
         list.push({ id: d.id, ...(d.data() as Omit<ExamAuditLogItem, 'id'>) });

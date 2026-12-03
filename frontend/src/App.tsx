@@ -21,7 +21,17 @@ import { AuthModal } from './components/AuthModal';
 import { NavigationHubModal } from './components/NavigationHubModal';
 import { PostExamRecoveryModal } from './components/PostExamRecoveryModal';
 import { useAuth } from './context/AuthContext';
-import { useExamAntiCheat } from './hooks/useExamAntiCheat';
+import { useExamAntiCheat, type ExamAlertEvidencePayload } from './hooks/useExamAntiCheat';
+import {
+  captureExamEvidenceScreenshot,
+  isExamScreenCaptureActive,
+  requestExamScreenCapture,
+  stopExamScreenCapture,
+} from './services/examScreenshotService';
+import {
+  computeStudentExamProgress,
+  countExpectedExamQuestions,
+} from './utils/examProgress';
 import { LandingPageView } from './components/LandingPageView';
 import { ContextMenu } from './components/ContextMenu';
 import { dbEngine, type DatabaseLoadProgress } from './services/dbEngine';
@@ -308,6 +318,14 @@ export const App: React.FC = () => {
   // Modal de Recuperação pós-avaliação
   const [isPostExamRecoveryOpen, setIsPostExamRecoveryOpen] = useState<boolean>(false);
   const [tempRecoveryScripts, setTempRecoveryScripts] = useState<SavedScriptItem[]>([]);
+  const [examScreenCaptureActive, setExamScreenCaptureActive] = useState<boolean>(false);
+  const [examCompletedToast, setExamCompletedToast] = useState<{
+    title: string;
+    isExtraTime: boolean;
+    isForced: boolean;
+  } | null>(null);
+  const lastFetchedClassIdRef = useRef<string>('');
+  const reopeningExamRef = useRef<boolean>(false);
   const [activeTabId, setActiveTabId] = useState<string>('tab-1');
   const activeTabIdRef = useRef<string>(activeTabId);
   activeTabIdRef.current = activeTabId;
@@ -1274,6 +1292,72 @@ export const App: React.FC = () => {
   rawClassScriptsRef.current = rawClassScripts;
   const activeClassroomModeRef = useRef<ClassroomMode>('normal');
   activeClassroomModeRef.current = activeClassroomMode;
+  const handleLoadPresetRef = useRef(handleLoadPreset);
+  handleLoadPresetRef.current = handleLoadPreset;
+
+  const getExamCompletedStorageKey = useCallback((sessionId: string, uid: string) => {
+    return `sqleditor_exam_completed_${sessionId}_${uid}`;
+  }, []);
+
+  const exitExamModeToNormal = useCallback(
+    async (nextMode: ClassroomMode, latestClassScripts: SavedScriptItem[]) => {
+      const currentUser = presenceUserRef.current;
+      isExamModeActiveRef.current = false;
+      setIsExamModeActive(false);
+      setActiveClassroomMode(nextMode);
+      setAntiCheatWarning(null);
+      violationCountRef.current = 0;
+      clearInternalClipboard();
+      stopExamScreenCapture();
+      setExamScreenCaptureActive(false);
+
+      try {
+        window.sessionStorage.removeItem('sqleditor_exam_reloaded_for');
+        window.sessionStorage.removeItem('sqleditor_exam_backed_up_for');
+        window.sessionStorage.removeItem('sqleditor_exam_auto_reload_session');
+      } catch (_) {}
+
+      setTabs([]);
+      setActiveTabId('');
+
+      try {
+        const classroomDbScripts = latestClassScripts
+          .filter(
+            (s) =>
+              s.category === 'class_database' &&
+              (nextMode === 'classroom' ? s.visibleInClassroom !== false : Boolean(s.visibleInNormal))
+          )
+          .map((s) => ({ title: s.title, content: s.content }));
+
+        if (classroomDbScripts.length > 0) {
+          await handleLoadPresetRef.current('teacher_class', classroomDbScripts);
+        } else {
+          await handleLoadPresetRef.current('class');
+        }
+      } catch (reloadDbErr) {
+        console.warn('[Post Exam DB Reload Error]', reloadDbErr);
+      }
+
+      if (currentUser?.uid) {
+        try {
+          const userScripts = await getUserSavedScripts(currentUser.uid);
+          const myDelivered = (userScripts || []).filter(
+            (s) => s.category === 'exam_submission' && !s.isTemporary
+          );
+          setDeliveredExamScripts(myDelivered);
+
+          const tempOnly = userScripts.filter((s) => s.isTemporary);
+          if (tempOnly.length > 0) {
+            setTempRecoveryScripts(tempOnly);
+            setIsPostExamRecoveryOpen(true);
+          }
+        } catch (checkErr) {
+          console.warn('[Post Exam Check Error]', checkErr);
+        }
+      }
+    },
+    []
+  );
 
   // 2. Ouve alterações da turma do aluno em tempo real (Modo Sala de Aula / Modo Avaliação / Chat / Scripts)
   useEffect(() => {
@@ -1284,11 +1368,14 @@ export const App: React.FC = () => {
     if (!classId || !isApprovedMember) {
       activeClassItemRef.current = null;
       lastClassSnapshotKeyRef.current = '';
+      lastFetchedClassIdRef.current = '';
       setActiveClassItem(null);
       setActiveClassroomMode('normal');
       setActiveClassName('');
       setIsExamModeActive(false);
       isExamModeActiveRef.current = false;
+      stopExamScreenCapture();
+      setExamScreenCaptureActive(false);
       clearInternalClipboard();
       return;
     }
@@ -1299,7 +1386,21 @@ export const App: React.FC = () => {
       setActiveClassItem(classData);
       setActiveClassName(classData.name || '');
 
-      const newMode: ClassroomMode = isStudent ? classData.classroomMode || 'normal' : 'normal';
+      const rawClassMode: ClassroomMode = isStudent ? classData.classroomMode || 'normal' : 'normal';
+      const examSessionKey = classData.activeExamSessionId || `exam_${classData.id}`;
+
+      // Verifica se o aluno já entregou com sucesso esta sessão específica (entregou -> volta ao modo normal)
+      let studentAlreadySubmittedSession = false;
+      if (isStudent && rawClassMode === 'exam' && user?.uid) {
+        try {
+          studentAlreadySubmittedSession = Boolean(
+            localStorage.getItem(getExamCompletedStorageKey(examSessionKey, user.uid))
+          );
+        } catch (_) {}
+      }
+
+      const newMode: ClassroomMode =
+        rawClassMode === 'exam' && studentAlreadySubmittedSession ? 'normal' : rawClassMode;
       const wasInExam = isExamModeActiveRef.current;
       const willBeInExam = isStudent && newMode === 'exam';
 
@@ -1312,6 +1413,8 @@ export const App: React.FC = () => {
         setAntiCheatWarning(null);
         violationCountRef.current = 0;
         clearInternalClipboard();
+        stopExamScreenCapture();
+        setExamScreenCaptureActive(false);
         try {
           window.sessionStorage.removeItem('sqleditor_exam_reloaded_for');
           window.sessionStorage.removeItem('sqleditor_exam_backed_up_for');
@@ -1319,15 +1422,15 @@ export const App: React.FC = () => {
         } catch (_) {}
       }
 
-      // Evita refetch redundante de materiais quando o snapshot da turma não alterou estado relevante
-      const snapshotKey = `${classData.updatedAt || ''}|${newMode}|${classData.activeExamSessionId || ''}|${(classData.examAutoOpenScriptIds || []).join(',')}`;
+      // Evita refetch redundante e elimina qualquer possibilidade de loop infinito de leituras no Firestore
+      const snapshotKey = `${classData.updatedAt || ''}|${rawClassMode}|${classData.activeExamSessionId || ''}|${(classData.examAutoOpenScriptIds || []).join(',')}`;
       let latestClassScripts = rawClassScriptsRef.current;
-      if (
-        !lastClassSnapshotKeyRef.current ||
-        lastClassSnapshotKeyRef.current !== snapshotKey ||
-        willBeInExam ||
-        latestClassScripts.length === 0
-      ) {
+      const needsClassScriptsFetch =
+        lastFetchedClassIdRef.current !== classId ||
+        lastClassSnapshotKeyRef.current !== snapshotKey;
+
+      if (needsClassScriptsFetch) {
+        lastFetchedClassIdRef.current = classId;
         lastClassSnapshotKeyRef.current = snapshotKey;
         latestClassScripts = await getClassScripts(classId);
         setRawClassScripts(latestClassScripts);
@@ -1341,7 +1444,6 @@ export const App: React.FC = () => {
       }
 
       setActiveClassroomMode(newMode);
-      const examSessionKey = classData.activeExamSessionId || `exam_${classData.id}`;
 
       if (willBeInExam) {
         if (isTriggeringExamReloadRef.current) return;
@@ -1364,20 +1466,22 @@ export const App: React.FC = () => {
           } catch (_) {}
 
           // A. Faz backup único de todas as abas abertas antes do reload no Laboratório SQL
+          // Nota de cota: salva com classIds: [] para não poluir listeners/queries da turma
           if (!alreadyBackedUp) {
             try {
               const currentTabs = tabsRef.current;
+              const currentProfile = presenceProfileRef.current;
               for (const tab of currentTabs) {
                 await saveScript({
                   title: tab.title,
                   content: tab.content,
                   authorUid: user!.uid,
-                  authorName: userProfile.displayName || 'Aluno',
-                  authorEmail: userProfile.email || '',
-                  authorRole: userProfile.role || 'aluno',
+                  authorName: currentProfile?.displayName || 'Aluno',
+                  authorEmail: currentProfile?.email || '',
+                  authorRole: currentProfile?.role || 'aluno',
                   category: 'student_saved',
                   isTemporary: true,
-                  classIds: [classData.id],
+                  classIds: [],
                 });
               }
               try {
@@ -1475,50 +1579,13 @@ export const App: React.FC = () => {
                 title: s.title,
                 content: s.content,
               }));
-            await handleLoadPreset('exam', examDbScripts);
+            await handleLoadPresetRef.current('exam', examDbScripts);
           } catch (presetErr) {
             console.warn('[Exam Preset Load Error]', presetErr);
           }
         }
       } else if (wasInExam) {
-        // Ao encerrar a avaliação: fecha nos alunos as abas de exemplos e da avaliação
-        setTabs([]);
-        setActiveTabId('');
-
-        // Fecha o BD da avaliação e recarrega os BDs de aula da turma
-        try {
-          const classroomDbScripts = latestClassScripts
-            .filter((s) =>
-              s.category === 'class_database' &&
-              (newMode === 'classroom' ? s.visibleInClassroom !== false : Boolean(s.visibleInNormal))
-            )
-            .map((s) => ({ title: s.title, content: s.content }));
-
-          if (classroomDbScripts.length > 0) {
-            await handleLoadPreset('teacher_class', classroomDbScripts);
-          } else {
-            await handleLoadPreset('class');
-          }
-        } catch (reloadDbErr) {
-          console.warn('[Post Exam DB Reload Error]', reloadDbErr);
-        }
-
-        // Atualiza lista de avaliações entregues e verifica backups temporários para restaurar
-        try {
-          const userScripts = await getUserSavedScripts(user!.uid);
-          const myDelivered = (userScripts || []).filter(
-            (s) => s.category === 'exam_submission' && !s.isTemporary
-          );
-          setDeliveredExamScripts(myDelivered);
-
-          const tempOnly = userScripts.filter(s => s.isTemporary);
-          if (tempOnly.length > 0) {
-            setTempRecoveryScripts(tempOnly);
-            setIsPostExamRecoveryOpen(true);
-          }
-        } catch (checkErr) {
-          console.warn('[Post Exam Check Error]', checkErr);
-        }
+        await exitExamModeToNormal(newMode, latestClassScripts);
       }
     });
 
@@ -1530,9 +1597,8 @@ export const App: React.FC = () => {
     userProfile?.classId,
     userProfile?.classStatus,
     userProfile?.role,
-    userProfile?.displayName,
-    userProfile?.email,
-    handleLoadPreset,
+    getExamCompletedStorageKey,
+    exitExamModeToNormal,
   ]);
 
   // 2.0 Alerta imediato para o aluno quando inserido/aprovado em uma turma sem precisar de F5
@@ -1695,10 +1761,10 @@ export const App: React.FC = () => {
 
     // Força registro online imediato ao entrar ou após recarregamento de avaliação
     sendPresenceHeartbeat(true, classIdsList, true);
-    // Mantém usuário logado como online continuamente mesmo quando em outra guia ou tela
+    // Mantém usuário logado como online continuamente com economia de cota (180s)
     const interval = window.setInterval(() => {
       sendPresenceHeartbeat(true, classIdsList);
-    }, 120000);
+    }, 180000);
 
     const handleWakeUp = () => {
       sendPresenceHeartbeat(true, classIdsList);
@@ -1748,8 +1814,12 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const classIds = messageClassIdsKey ? messageClassIdsKey.split(',').filter(Boolean) : [];
-    if (!user || classIds.length === 0) {
-      setClassMessages([]);
+    const pauseStudentChatDuringExam =
+      !isAdmin && userProfile?.role === 'aluno' && isExamModeActive;
+    if (!user || classIds.length === 0 || pauseStudentChatDuringExam) {
+      if (!pauseStudentChatDuringExam) {
+        setClassMessages([]);
+      }
       return;
     }
 
@@ -1770,7 +1840,7 @@ export const App: React.FC = () => {
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [user, messageClassIdsKey]);
+  }, [user, messageClassIdsKey, isAdmin, userProfile?.role, isExamModeActive]);
 
   const unreadClassMessagesCount = useMemo(() => {
     if (!user || classMessages.length === 0) return 0;
@@ -1977,7 +2047,12 @@ export const App: React.FC = () => {
   );
 
   const handleAntiCheatAlert = useCallback(
-    (type: ExamAlertType, details: string, severityMessage: string) => {
+    (
+      type: ExamAlertType,
+      details: string,
+      severityMessage: string,
+      evidence?: ExamAlertEvidencePayload
+    ) => {
       const latestClass = activeClassItemRef.current;
       if (
         !user ||
@@ -1992,7 +2067,25 @@ export const App: React.FC = () => {
         message: severityMessage,
         count: violationCountRef.current,
       });
-      const alertPayload = {
+
+      const currentTabs = tabsRef.current;
+      const currentTabId = activeTabIdRef.current;
+      const activeTabObj = currentTabs.find((t) => t.id === currentTabId) || currentTabs[0];
+      const liveContent =
+        editorRef.current && activeTabObj?.id === currentTabId
+          ? editorRef.current.getValue()
+          : activeTabObj?.content || '';
+      const officialTabs = currentTabs.filter((t) => t.isProtectedExamTab);
+      const snapshotSourceTabs = officialTabs.length > 0 ? officialTabs : currentTabs;
+      const examSqlSnapshot = snapshotSourceTabs
+        .map((t) => {
+          const text = t.id === currentTabId && typeof liveContent === 'string' ? liveContent : t.content || '';
+          return `-- === ABA: ${t.title} ===\n${text}`;
+        })
+        .join('\n\n')
+        .slice(0, 24000);
+
+      const basePayload = {
         classId: userProfile.classId,
         studentUid: user.uid,
         studentName: userProfile.displayName || user.displayName || 'Aluno',
@@ -2002,10 +2095,32 @@ export const App: React.FC = () => {
         examSessionId: latestClass?.activeExamSessionId || activeClassItem?.activeExamSessionId || null,
         examSessionLabel:
           latestClass?.activeExamSessionLabel || activeClassItem?.activeExamSessionLabel || null,
+        clipboardContent: evidence?.clipboardContent || null,
+        examSqlSnapshot,
+        activeTabTitle: activeTabObj?.title || 'Prova',
       };
-      reportExamAlert(alertPayload).then((sentOk) => {
+
+      const dispatchWithOptionalScreenshot = async () => {
+        let screenshotDataUrl: string | null = null;
+        let screenshotSource: 'screen_share' | 'dom_canvas' | null = null;
+        if (evidence?.captureScreenshot) {
+          const shot = await captureExamEvidenceScreenshot({
+            alertType: type,
+            alertDetails: details,
+            studentName: basePayload.studentName,
+            activeTabTitle: basePayload.activeTabTitle,
+            activeTabContent: liveContent,
+          });
+          screenshotDataUrl = shot.screenshotDataUrl;
+          screenshotSource = shot.screenshotSource;
+        }
+        const finalPayload = {
+          ...basePayload,
+          screenshotDataUrl,
+          screenshotSource,
+        };
+        const sentOk = await reportExamAlert(finalPayload);
         if (sentOk) {
-          // Evita duplicação ao retornar caso o envio imediato antes de fechar a guia já tenha concluído
           if (type === 'page_exit_attempt' && pendingExamExitStorageKey) {
             try {
               localStorage.removeItem(pendingExamExitStorageKey);
@@ -2013,11 +2128,21 @@ export const App: React.FC = () => {
           }
           return;
         }
-        // Enfileira localmente para retry automático caso o Firestore falhe por cota ou rede
         if (type !== 'page_exit_attempt') {
-          enqueuePendingExamAlert(alertPayload);
+          enqueuePendingExamAlert({
+            classId: basePayload.classId,
+            studentUid: basePayload.studentUid,
+            studentName: basePayload.studentName,
+            studentEmail: basePayload.studentEmail,
+            type: basePayload.type,
+            details: basePayload.details,
+            examSessionId: basePayload.examSessionId,
+            examSessionLabel: basePayload.examSessionLabel,
+          });
         }
-      });
+      };
+
+      void dispatchWithOptionalScreenshot();
     },
     [
       user,
@@ -2042,7 +2167,7 @@ export const App: React.FC = () => {
     onPageExitPersist: handlePersistPageExitAttempt,
   });
 
-  // 2.4 Congelamento remoto pelo professor + Espelhamento ao vivo do Workspace do aluno
+  // 2.4 Congelamento remoto + Reabertura de Prova + Espelhamento ao vivo do Workspace do aluno
   useEffect(() => {
     if (
       !user ||
@@ -2053,24 +2178,132 @@ export const App: React.FC = () => {
       setFrozenState({ isFrozen: false, message: '' });
       return;
     }
-    const unsub = subscribeToOwnLiveState(userProfile.classId, user.uid, (state) => {
+    const unsub = subscribeToOwnLiveState(userProfile.classId, user.uid, async (state) => {
       setFrozenState({
         isFrozen: Boolean(state?.isFrozen),
         message: state?.frozenMessage || '',
       });
+
+      const latestClass = activeClassItemRef.current;
+      const activeSessionId = latestClass?.activeExamSessionId || null;
+      if (
+        userProfile.role === 'aluno' &&
+        latestClass?.classroomMode === 'exam' &&
+        activeSessionId &&
+        state?.examStudentStatus === 'reopened' &&
+        state.examSessionId === activeSessionId &&
+        state.examReopenedAt &&
+        !isExamModeActiveRef.current &&
+        !reopeningExamRef.current
+      ) {
+        const storageKey = getExamCompletedStorageKey(activeSessionId, user.uid);
+        let completedAt = '';
+        try {
+          completedAt = localStorage.getItem(storageKey) || '';
+        } catch (_) {}
+
+        if (completedAt && state.examReopenedAt > completedAt) {
+          reopeningExamRef.current = true;
+          try {
+            localStorage.removeItem(storageKey);
+          } catch (_) {}
+
+          try {
+            const myScripts = await getUserSavedScripts(user.uid);
+            const matchingSubs = myScripts
+              .filter(
+                (s) =>
+                  s.category === 'exam_submission' &&
+                  !s.isTemporary &&
+                  s.examSessionId === activeSessionId
+              )
+              .sort((a, b) => (b.submittedAt || b.createdAt || '').localeCompare(a.submittedAt || a.createdAt || ''));
+
+            const latestSubmission = matchingSubs[0];
+            const classScripts = rawClassScriptsRef.current;
+            const configuredIds = Array.isArray(latestClass.examAutoOpenScriptIds)
+              ? latestClass.examAutoOpenScriptIds
+              : [];
+            const exampleTabs: TabItem[] = classScripts
+              .filter((s) => s.category === 'example' && (configuredIds.length === 0 || configuredIds.includes(s.id)))
+              .map((s) => ({
+                id: s.id,
+                title: s.title,
+                content: s.content,
+                isProtectedExamTab: false,
+              }));
+
+            const reopenedExamTab: TabItem = {
+              id: `reopened-${activeSessionId}-${Date.now()}`,
+              title: latestClass.activeExamSessionLabel
+                ? `${latestClass.activeExamSessionLabel} (Reaberta).sql`
+                : 'avaliacao_reaberta.sql',
+              content: latestSubmission?.content || '-- Avaliação reaberta pelo professor\n',
+              isProtectedExamTab: true,
+            };
+
+            isExamModeActiveRef.current = true;
+            lastExamSessionIdRef.current = activeSessionId;
+            setActiveClassroomMode('exam');
+            setIsExamModeActive(true);
+            setIsPostExamRecoveryOpen(false);
+            setExamCompletedToast(null);
+            setActiveView('workspace');
+            setTabs([reopenedExamTab, ...exampleTabs]);
+            setActiveTabId(reopenedExamTab.id);
+
+            const examDbScripts = classScripts
+              .filter(
+                (s) =>
+                  (s.category === 'class_database' && Boolean(s.visibleInExam)) ||
+                  (s.category === 'exam' && s.visibleInExam !== false)
+              )
+              .map((s) => ({ title: s.title, content: s.content }));
+            await handleLoadPresetRef.current('exam', examDbScripts);
+
+            await syncStudentLiveState({
+              classId: userProfile.classId!,
+              studentUid: user.uid,
+              studentName: userProfile.displayName || user.displayName || 'Aluno',
+              studentEmail: userProfile.email || user.email || '',
+              activeTabTitle: reopenedExamTab.title,
+              activeTabContent: reopenedExamTab.content,
+              tabs: [
+                { id: reopenedExamTab.id, title: reopenedExamTab.title, content: reopenedExamTab.content },
+                ...exampleTabs.map((t) => ({ id: t.id, title: t.title, content: t.content })),
+              ],
+              activeDatabase: activeDatabaseRef.current,
+              examSessionId: activeSessionId,
+              examStudentStatus: 'in_progress',
+            });
+          } finally {
+            reopeningExamRef.current = false;
+          }
+        }
+      }
     });
     return () => unsub();
-  }, [user, userProfile?.role, userProfile?.classId, userProfile?.classStatus]);
+  }, [
+    user,
+    userProfile?.role,
+    userProfile?.classId,
+    userProfile?.classStatus,
+    userProfile?.displayName,
+    userProfile?.email,
+    getExamCompletedStorageKey,
+  ]);
 
   const pushStudentLiveStateNow = useCallback(() => {
     const currentUser = presenceUserRef.current;
     const currentProfile = presenceProfileRef.current;
+    const latestClass = activeClassItemRef.current;
     if (
       !currentUser ||
       currentProfile?.role !== 'aluno' ||
       !currentProfile?.classId ||
       currentProfile?.classStatus !== 'approved' ||
-      activeClassroomModeRef.current !== 'exam'
+      activeClassroomModeRef.current !== 'exam' ||
+      !isExamModeActiveRef.current
     ) {
       return;
     }
@@ -2083,6 +2316,19 @@ export const App: React.FC = () => {
         ? editorRef.current.getValue()
         : currentTab?.content || '';
 
+    const officialTabs = currentTabs.filter((t) => t.isProtectedExamTab);
+    const progressTabs = officialTabs.length > 0 ? officialTabs : currentTabs;
+    const combinedExamSql = progressTabs
+      .map((t) => (t.id === currentTab?.id ? liveEditorContent : t.content))
+      .join('\n');
+
+    const examMaterials = rawClassScriptsRef.current.filter((s) => s.category === 'exam');
+    const expectedTotalQuestions =
+      (latestClass?.activeExamTotalQuestions && latestClass.activeExamTotalQuestions > 0
+        ? latestClass.activeExamTotalQuestions
+        : countExpectedExamQuestions(examMaterials)) || 0;
+    const progress = computeStudentExamProgress(combinedExamSql, expectedTotalQuestions);
+
     const snapshotTabs = currentTabs.map((t) => ({
       id: t.id,
       title: t.title,
@@ -2093,7 +2339,7 @@ export const App: React.FC = () => {
     const latestResult =
       currentResults.length > 0 ? currentResults[currentResults.length - 1] : undefined;
 
-    const stateHash = `${currentTab?.title || ''}|${liveEditorContent.length}:${liveEditorContent.slice(0, 80)}:${liveEditorContent.slice(-80)}|${snapshotTabs.length}|${activeDatabaseRef.current}|${latestResult?.status || ''}|${violationCountRef.current}`;
+    const stateHash = `${currentTab?.title || ''}|${liveEditorContent.length}:${liveEditorContent.slice(0, 80)}:${liveEditorContent.slice(-80)}|${snapshotTabs.length}|${activeDatabaseRef.current}|${latestResult?.status || ''}|${violationCountRef.current}|${progress.answeredQuestions}/${progress.totalQuestions}`;
     if (lastLiveHashRef.current === stateHash) {
       return;
     }
@@ -2116,6 +2362,10 @@ export const App: React.FC = () => {
           ? `${latestResult.rows?.length ?? 0} registro(s) / ${latestResult.statement.slice(0, 60)}`
           : undefined,
       violationCount: violationCountRef.current,
+      examSessionId: latestClass?.activeExamSessionId || null,
+      examStudentStatus: 'in_progress',
+      answeredQuestions: progress.answeredQuestions,
+      totalQuestions: progress.totalQuestions,
     });
   }, []);
 
@@ -2321,70 +2571,151 @@ export const App: React.FC = () => {
     };
   }, [liveMirrorTargetsKey]);
 
-  // 3. Entregar Avaliação (Aluno envia apenas as abas oficiais da prova, com backup local e fallback .sql offline)
-  const handleDeliverExam = useCallback(async () => {
-    if (!user || !userProfile || !userProfile.classId) return;
-    if (!window.confirm('Deseja realmente entregar sua avaliação agora? O professor receberá suas respostas oficiais versionadas com segurança.')) return;
+  // 3. Entregar Avaliação (Aluno envia abas oficiais, marca entrega e sai imediatamente para o modo normal)
+  const handleDeliverExam = useCallback(
+    async (options?: { forced?: boolean } | any) => {
+      if (!user || !userProfile || !userProfile.classId) return;
+      const isForced = Boolean(
+        options && typeof options === 'object' && 'forced' in options && options.forced === true
+      );
+      if (
+        !isForced &&
+        !window.confirm(
+          'Deseja realmente entregar sua avaliação agora? Ao confirmar, sua prova será enviada e você sairá do Modo Avaliação.'
+        )
+      ) {
+        return;
+      }
 
-    const latestClass = activeClassItemRef.current;
-    const resolvedClassName = latestClass?.name || activeClassName || 'Turma';
-    const resolvedExamTitle =
-      latestClass?.activeExamSessionLabel ||
-      (resolvedClassName ? `Avaliação ${resolvedClassName}` : 'Avaliação SQL');
-    const resolvedStudentName = userProfile.displayName || user.displayName || 'Aluno';
-    const resolvedStudentEmail = userProfile.email || user.email || '';
+      const latestClass = activeClassItemRef.current;
+      const resolvedClassName = latestClass?.name || activeClassName || 'Turma';
+      const resolvedExamTitle =
+        latestClass?.activeExamSessionLabel ||
+        (resolvedClassName ? `Avaliação ${resolvedClassName}` : 'Avaliação SQL');
+      const resolvedStudentName = userProfile.displayName || user.displayName || 'Aluno';
+      const resolvedStudentEmail = userProfile.email || user.email || '';
 
-    const currentTabs = tabsRef.current;
-    const currentTabId = activeTabIdRef.current;
-    const liveEditorValue = editorRef.current ? editorRef.current.getValue() : null;
-    const officialExamTabs = currentTabs.filter((t) => t.isProtectedExamTab);
-    const tabsToSubmit = officialExamTabs.length > 0 ? officialExamTabs : currentTabs;
+      const currentTabs = tabsRef.current;
+      const currentTabId = activeTabIdRef.current;
+      const liveEditorValue = editorRef.current ? editorRef.current.getValue() : null;
+      const officialExamTabs = currentTabs.filter((t) => t.isProtectedExamTab);
+      const tabsToSubmit = officialExamTabs.length > 0 ? officialExamTabs : currentTabs;
 
-    const combinedContent = tabsToSubmit
-      .map((t) => {
-        const tabContent =
-          t.id === currentTabId && typeof liveEditorValue === 'string'
-            ? liveEditorValue
-            : t.content || '';
-        return `-- === ABA: ${t.title} ===\n${tabContent}\n`;
-      })
-      .join('\n\n');
+      const combinedContent = tabsToSubmit
+        .map((t) => {
+          const tabContent =
+            t.id === currentTabId && typeof liveEditorValue === 'string'
+              ? liveEditorValue
+              : t.content || '';
+          return `-- === ABA: ${t.title} ===\n${tabContent}\n`;
+        })
+        .join('\n\n');
 
-    // Backup local preventivo antes de tentar o envio ao Firestore
-    try {
-      localStorage.setItem(
-        `sqleditor_last_exam_submission_backup_${user.uid}`,
-        JSON.stringify({
-          savedAt: new Date().toISOString(),
+      // Verifica se entrega ocorre no tempo extra após término da duração programada
+      let submittedInExtraTime = false;
+      let extraTimeMinutes = 0;
+      if (
+        !isForced &&
+        latestClass?.activeExamStartedAt &&
+        latestClass?.activeExamDurationMinutes &&
+        latestClass.activeExamDurationMinutes > 0
+      ) {
+        const startMs = new Date(latestClass.activeExamStartedAt).getTime();
+        const deadlineMs = startMs + latestClass.activeExamDurationMinutes * 60 * 1000;
+        const diffMs = Date.now() - deadlineMs;
+        if (diffMs > 15_000 && latestClass.activeExamTimeoutPolicy !== 'auto_close') {
+          submittedInExtraTime = true;
+          extraTimeMinutes = Math.max(1, Math.ceil(diffMs / 60000));
+        }
+      }
+
+      // Backup local preventivo antes de tentar o envio ao Firestore
+      try {
+        localStorage.setItem(
+          `sqleditor_last_exam_submission_backup_${user.uid}`,
+          JSON.stringify({
+            savedAt: new Date().toISOString(),
+            classId: userProfile.classId,
+            className: resolvedClassName,
+            examTitle: resolvedExamTitle,
+            studentName: resolvedStudentName,
+            studentEmail: resolvedStudentEmail,
+            content: combinedContent,
+          })
+        );
+      } catch (_) {}
+
+      const examSessionKey =
+        latestClass?.activeExamSessionId || `exam_${latestClass?.id || userProfile.classId}`;
+
+      try {
+        setIsExecuting(true);
+        const createdSubmission = await submitExam({
           classId: userProfile.classId,
           className: resolvedClassName,
-          examTitle: resolvedExamTitle,
+          studentUid: user.uid,
           studentName: resolvedStudentName,
           studentEmail: resolvedStudentEmail,
+          examTitle: resolvedExamTitle,
           content: combinedContent,
-        })
-      );
-    } catch (_) {}
+          examSessionId: latestClass?.activeExamSessionId || null,
+          examSessionLabel: latestClass?.activeExamSessionLabel || null,
+          submittedInExtraTime,
+          extraTimeMinutes,
+          forcedSubmission: isForced,
+        });
+        setDeliveredExamScripts((prev) => [
+          createdSubmission,
+          ...prev
+            .filter((s) => s.id !== createdSubmission.id)
+            .map((s) => ({ ...s, isLatestSubmission: false })),
+        ]);
 
-    try {
-      setIsExecuting(true);
-      const createdSubmission = await submitExam({
-        classId: userProfile.classId,
-        className: resolvedClassName,
-        studentUid: user.uid,
-        studentName: resolvedStudentName,
-        studentEmail: resolvedStudentEmail,
-        examTitle: resolvedExamTitle,
-        content: combinedContent,
-        examSessionId: latestClass?.activeExamSessionId || null,
-        examSessionLabel: latestClass?.activeExamSessionLabel || null,
-      });
-      setDeliveredExamScripts((prev) => [
-        createdSubmission,
-        ...prev.filter((s) => s.id !== createdSubmission.id).map((s) => ({ ...s, isLatestSubmission: false })),
-      ]);
-      alert('Avaliação entregue com sucesso! Suas respostas foram enviadas e versionadas com segurança.');
-    } catch (err: any) {
+        const nowIso = new Date().toISOString();
+        try {
+          localStorage.setItem(
+            getExamCompletedStorageKey(examSessionKey, user.uid),
+            nowIso
+          );
+        } catch (_) {}
+
+        const examMaterials = rawClassScriptsRef.current.filter((s) => s.category === 'exam');
+        const expectedTotalQuestions =
+          (latestClass?.activeExamTotalQuestions && latestClass.activeExamTotalQuestions > 0
+            ? latestClass.activeExamTotalQuestions
+            : countExpectedExamQuestions(examMaterials)) || 0;
+        const finalProgress = computeStudentExamProgress(combinedContent, expectedTotalQuestions);
+
+        await syncStudentLiveState({
+          classId: userProfile.classId,
+          studentUid: user.uid,
+          studentName: resolvedStudentName,
+          studentEmail: resolvedStudentEmail,
+          activeTabTitle: tabsToSubmit[0]?.title || 'Avaliação Entregue',
+          activeTabContent: combinedContent,
+          tabs: tabsToSubmit.map((t) => ({
+            id: t.id,
+            title: t.title,
+            content:
+              t.id === currentTabId && typeof liveEditorValue === 'string'
+                ? liveEditorValue
+                : t.content || '',
+          })),
+          activeDatabase: activeDatabaseRef.current,
+          examSessionId: latestClass?.activeExamSessionId || null,
+          examStudentStatus: 'submitted',
+          examSubmittedAt: nowIso,
+          answeredQuestions: finalProgress.answeredQuestions,
+          totalQuestions: finalProgress.totalQuestions,
+        });
+
+        await exitExamModeToNormal('normal', rawClassScriptsRef.current);
+        setExamCompletedToast({
+          title: resolvedExamTitle,
+          isExtraTime: submittedInExtraTime,
+          isForced,
+        });
+      } catch (err: any) {
       console.error('[handleDeliverExam Error]', err);
       // Fallback automático offline: baixa arquivo .sql com identificação e respostas completas
       try {
@@ -2429,7 +2760,7 @@ export const App: React.FC = () => {
     } finally {
       setIsExecuting(false);
     }
-  }, [user, userProfile, activeClassName]);
+  }, [user, userProfile, activeClassName, getExamCompletedStorageKey, exitExamModeToNormal]);
 
   // Limpar Editor
   const handleClearEditor = useCallback(() => {
@@ -2882,6 +3213,17 @@ export const App: React.FC = () => {
     isExamModeActive,
     examStartedAt: activeClassItem?.activeExamStartedAt || null,
     examDurationMinutes: activeClassItem?.activeExamDurationMinutes || null,
+    examSessionId: activeClassItem?.activeExamSessionId || null,
+    examTimeoutPolicy: activeClassItem?.activeExamTimeoutPolicy || 'extra_time',
+    examRequireScreenCapture: Boolean(activeClassItem?.activeExamRequireScreenCapture),
+    isScreenCaptureActive: examScreenCaptureActive || isExamScreenCaptureActive(),
+    onRequestScreenCapture: async () => {
+      const ok = await requestExamScreenCapture();
+      setExamScreenCaptureActive(ok);
+    },
+    onExamTimeExpiredAutoSubmit: () => {
+      void handleDeliverExam({ forced: true });
+    },
     isEditorFrozen: frozenState.isFrozen,
     classroomName: activeClassName,
     savedScripts,
@@ -3480,6 +3822,37 @@ export const App: React.FC = () => {
               className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs shadow-lg cursor-pointer transition-colors"
             >
               Entendi — Retornar à Avaliação
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Confirmação após Entrega da Avaliação (Saída para Modo Normal) */}
+      {examCompletedToast && (
+        <div
+          data-sql-app-portal="true"
+          className="fixed inset-0 z-[999997] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
+        >
+          <div className="max-w-md w-full bg-[var(--bg-surface)] border border-emerald-500/40 rounded-3xl p-6 space-y-4 shadow-2xl text-center">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 flex items-center justify-center mx-auto">
+              <span className="material-symbols-outlined text-[30px]">task_alt</span>
+            </div>
+            <h3 className="text-base font-bold text-[var(--text-primary)]">
+              {examCompletedToast.isForced
+                ? 'Tempo Esgotado — Avaliação Entregue Automaticamente'
+                : 'Avaliação Entregue com Sucesso!'}
+            </h3>
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+              Sua resolução de <strong>{examCompletedToast.title}</strong> foi registrada com segurança.
+              {examCompletedToast.isExtraTime && ' (Registrada no Tempo Extra)'} Você retornou ao{' '}
+              <strong>Modo Normal</strong>. Caso o professor reabra sua avaliação, seu editor será reativado automaticamente.
+            </p>
+            <button
+              type="button"
+              onClick={() => setExamCompletedToast(null)}
+              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer"
+            >
+              Continuar no SQLEditor
             </button>
           </div>
         </div>

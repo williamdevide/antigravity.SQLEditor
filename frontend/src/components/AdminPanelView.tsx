@@ -15,6 +15,7 @@ import {
   exportEventsToJSON,
 } from '../services/auditService';
 import type { UserProfile, UserRole, SystemEventItem } from '../types';
+import { AdminMonitoringView } from './AdminMonitoringView';
 
 interface AdminPanelViewProps {
   onBackToWorkspace: () => void;
@@ -25,7 +26,7 @@ type SortDirection = 'asc' | 'desc';
 
 export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ onBackToWorkspace }) => {
   const { isAdmin, userProfile } = useAuth();
-  const [adminTab, setAdminTab] = useState<'users' | 'audit'>('users');
+  const [adminTab, setAdminTab] = useState<'monitoring' | 'users' | 'audit'>('monitoring');
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   
@@ -316,8 +317,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ onBackToWorkspac
   }
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[var(--bg-primary)] p-4 sm:p-8 animate-fadeIn">
-      <div className="max-w-7xl mx-auto space-y-8">
+    <div className="flex-1 overflow-y-auto bg-[var(--bg-primary)] p-3 sm:p-6 lg:p-8 animate-fadeIn">
+      <div className="max-w-7xl mx-auto space-y-5 sm:space-y-8">
         {/* Top Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[var(--border-color)]">
           <div className="space-y-1">
@@ -345,8 +346,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ onBackToWorkspac
           </button>
         </div>
 
-        {/* Métricas do Painel (4 Cards) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* Métricas do Painel (4 Cards - Mobile-First: 2 cols no celular) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl p-5 shadow-lg flex items-center gap-4">
             <div className="w-12 h-12 rounded-xl bg-[#FF6B00]/15 text-[#FF6B00] flex items-center justify-center shrink-0">
               <span className="material-symbols-outlined text-[26px]">groups</span>
@@ -396,8 +397,21 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ onBackToWorkspac
           </div>
         )}
 
-        {/* Seletor de Abas Administrativas */}
-        <div className="flex items-center gap-3 border-b border-[var(--border-color)] pb-3">
+        {/* Seletor de Abas Administrativas (Mobile-First com flex-wrap e toque confortável) */}
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 border-b border-[var(--border-color)] pb-3">
+          <button
+            type="button"
+            onClick={() => setAdminTab('monitoring')}
+            className={`px-3.5 py-2 sm:px-4 sm:py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+              adminTab === 'monitoring'
+                ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-[0_0_15px_rgba(16,185,129,0.3)]'
+                : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-color)]'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[18px]">monitoring</span>
+            <span>Monitoramento &amp; Firebase</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setAdminTab('users')}
@@ -432,6 +446,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ onBackToWorkspac
             </span>
           </button>
         </div>
+
+        {/* ========================================================= */}
+        {/* ABA 0: MONITORAMENTO & FIREBASE (WEB + MOBILE-FIRST)      */}
+        {/* ========================================================= */}
+        {adminTab === 'monitoring' && <AdminMonitoringView />}
 
         {/* ========================================================= */}
         {/* ABA 1: GESTÃO DE USUÁRIOS & PROFESSORES                   */}

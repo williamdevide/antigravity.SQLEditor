@@ -16,6 +16,7 @@ import {
 import { db } from './firebase';
 import { logSystemEvent } from './auditService';
 import { withFirestoreTimeout } from './firestoreUtils';
+import { trackFirestoreOp } from './firestoreTelemetryService';
 import { formatStudentDisplayName, compareNamesPtBr } from '../utils/studentNameFormatter';
 import type { ClassItem, ClassMemberItem, UserProfile, ClassroomMode, ExamSessionItem } from '../types';
 
@@ -581,6 +582,9 @@ export interface ExamSessionMetadata {
   activeExamSessionLabel: string | null;
   activeExamStartedAt: string | null;
   activeExamDurationMinutes?: number | null;
+  activeExamTimeoutPolicy?: 'extra_time' | 'auto_close' | null;
+  activeExamRequireScreenCapture?: boolean | null;
+  activeExamTotalQuestions?: number | null;
   activeExamEndedAt?: string | null;
   lastEndedExamSessionId?: string | null;
   examAutoOpenScriptIds: string[];
@@ -613,6 +617,9 @@ export async function updateClassMode(
     examSessionLabel?: string;
     examAutoOpenScriptIds?: string[];
     examDurationMinutes?: number | null;
+    examTimeoutPolicy?: 'extra_time' | 'auto_close';
+    examRequireScreenCapture?: boolean;
+    examTotalQuestions?: number | null;
     previousExamSessionId?: string | null;
   }
 ): Promise<ExamSessionMetadata> {
@@ -627,6 +634,14 @@ export async function updateClassMode(
       ? Math.round(options.examDurationMinutes)
       : null;
 
+  const timeoutPolicy: 'extra_time' | 'auto_close' =
+    options?.examTimeoutPolicy === 'auto_close' ? 'auto_close' : 'extra_time';
+  const requireScreenCapture = Boolean(options?.examRequireScreenCapture);
+  const totalQuestions =
+    typeof options?.examTotalQuestions === 'number' && options.examTotalQuestions > 0
+      ? Math.round(options.examTotalQuestions)
+      : null;
+
   const sessionMeta: ExamSessionMetadata =
     mode === 'exam'
       ? {
@@ -634,6 +649,9 @@ export async function updateClassMode(
           activeExamSessionLabel: (options?.examSessionLabel?.trim() || buildDefaultExamSessionLabel()).slice(0, 120),
           activeExamStartedAt: nowIso,
           activeExamDurationMinutes: durationMin,
+          activeExamTimeoutPolicy: timeoutPolicy,
+          activeExamRequireScreenCapture: requireScreenCapture,
+          activeExamTotalQuestions: totalQuestions,
           activeExamEndedAt: null,
           examAutoOpenScriptIds: cleanAutoOpenIds,
         }
@@ -642,6 +660,9 @@ export async function updateClassMode(
           activeExamSessionLabel: null,
           activeExamStartedAt: null,
           activeExamDurationMinutes: null,
+          activeExamTimeoutPolicy: null,
+          activeExamRequireScreenCapture: false,
+          activeExamTotalQuestions: null,
           activeExamEndedAt: nowIso,
           lastEndedExamSessionId: options?.previousExamSessionId || null,
           examAutoOpenScriptIds: [],
@@ -653,6 +674,9 @@ export async function updateClassMode(
     activeExamSessionLabel: sessionMeta.activeExamSessionLabel,
     activeExamStartedAt: sessionMeta.activeExamStartedAt,
     activeExamDurationMinutes: sessionMeta.activeExamDurationMinutes,
+    activeExamTimeoutPolicy: sessionMeta.activeExamTimeoutPolicy ?? null,
+    activeExamRequireScreenCapture: sessionMeta.activeExamRequireScreenCapture ?? false,
+    activeExamTotalQuestions: sessionMeta.activeExamTotalQuestions ?? null,
     examAutoOpenScriptIds: sessionMeta.examAutoOpenScriptIds,
     updatedAt: nowIso,
   };
@@ -669,6 +693,7 @@ export async function updateClassMode(
     12000,
     'alterar o modo da turma'
   );
+  trackFirestoreOp('write', 1, 'classes');
 
   // Persiste ou encerra o processo de avaliação na coleção 'exam_sessions'
   if (mode === 'exam' && sessionMeta.activeExamSessionId) {
@@ -681,6 +706,9 @@ export async function updateClassMode(
         startedAt: nowIso,
         endedAt: null,
         durationMinutes: durationMin,
+        timeoutPolicy,
+        requireScreenCapture,
+        totalQuestions,
         maxScore: 100,
         autoOpenScriptIds: cleanAutoOpenIds,
         createdBy: teacher.uid,
@@ -688,6 +716,7 @@ export async function updateClassMode(
         updatedAt: nowIso,
       };
       await setDoc(doc(db, 'exam_sessions', sessionMeta.activeExamSessionId), sessionDoc);
+      trackFirestoreOp('write', 1, 'exam_sessions');
     } catch (sessionErr) {
       console.warn('[ClassService] Aviso ao gravar registro em exam_sessions:', sessionErr);
     }
@@ -698,6 +727,7 @@ export async function updateClassMode(
         endedAt: nowIso,
         updatedAt: nowIso,
       });
+      trackFirestoreOp('write', 1, 'exam_sessions');
     } catch (sessionErr) {
       console.warn('[ClassService] Aviso ao encerrar exam_session (pode ser sessão legada):', sessionErr);
     }
@@ -738,6 +768,9 @@ export async function updateAllTeacherClassesMode(
     examSessionLabel?: string;
     examAutoOpenScriptIds?: string[];
     examDurationMinutes?: number | null;
+    examTimeoutPolicy?: 'extra_time' | 'auto_close';
+    examRequireScreenCapture?: boolean;
+    examTotalQuestions?: number | null;
     previousExamSessionId?: string | null;
   }
 ): Promise<Record<string, ExamSessionMetadata>> {
@@ -768,6 +801,7 @@ export function subscribeToClass(
   return onSnapshot(
     classRef,
     (snap) => {
+      trackFirestoreOp('read', 1, 'classes');
       if (snap.exists()) {
         callback({ id: snap.id, ...(snap.data() as Omit<ClassItem, 'id'>) });
       } else {
@@ -898,6 +932,7 @@ export function subscribeToClassExamSessions(
   return onSnapshot(
     q,
     (snap) => {
+      trackFirestoreOp('read', Math.max(1, snap.docChanges().length || snap.size), 'exam_sessions');
       const list: ExamSessionItem[] = [];
       snap.forEach((d) => {
         list.push({ id: d.id, ...(d.data() as Omit<ExamSessionItem, 'id'>) });

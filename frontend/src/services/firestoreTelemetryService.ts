@@ -1,0 +1,448 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  increment,
+  limit,
+  orderBy,
+  query,
+  setDoc,
+  where,
+} from 'firebase/firestore';
+import { auth, db } from './firebase';
+import type {
+  ClassItem,
+  ClassPresenceItem,
+  FirestoreDailyMetricsDoc,
+  FirestoreHourlyBucket,
+  UserProfile,
+} from '../types';
+
+export const FIREBASE_MONITOR_METADATA = {
+  projectId: 'antigravitysqleditor',
+  databaseName: '(default)',
+  databaseType: 'Cloud Firestore (Native • Standard)',
+  serverRegion: 'nam5 (Multi-Region US)',
+  planName: 'Spark (Gratuito)',
+  dailyLimits: {
+    reads: 50_000,
+    writes: 20_000,
+    deletes: 20_000,
+    storageGb: 1,
+  },
+  consoleUsageUrl:
+    'https://console.firebase.google.com/project/antigravitysqleditor/usage/details',
+  consoleAuthUrl:
+    'https://console.firebase.google.com/project/antigravitysqleditor/authentication/users',
+  cloudOAuthConsentUrl:
+    'https://console.cloud.google.com/apis/credentials/consent?project=antigravitysqleditor',
+} as const;
+
+export type FirestoreOpType = 'read' | 'write' | 'delete';
+
+interface PendingTelemetryBuffer {
+  dateKey: string;
+  reads: number;
+  writes: number;
+  deletes: number;
+  hours: Record<string, FirestoreHourlyBucket>;
+  byFeature: Record<string, number>;
+}
+
+const FLUSH_INTERVAL_MS = 180_000; // 3 minutos — custo mínimo (< 0,2% da cota)
+const RATE_WINDOW_MS = 60_000;
+const recentOpsLog: Array<{ ts: number; op: FirestoreOpType; count: number }> = [];
+let pendingBuffer: PendingTelemetryBuffer | null = null;
+let flushTimerStarted = false;
+let isFlushing = false;
+
+const sessionTotals = {
+  reads: 0,
+  writes: 0,
+  deletes: 0,
+};
+
+export function getTodayDateKey(refDate = new Date()): string {
+  const y = refDate.getFullYear();
+  const m = String(refDate.getMonth() + 1).padStart(2, '0');
+  const d = String(refDate.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getLast15DateKeys(refDate = new Date()): string[] {
+  const keys: string[] = [];
+  for (let offset = 14; offset >= 0; offset--) {
+    const dt = new Date(refDate);
+    dt.setDate(dt.getDate() - offset);
+    keys.push(getTodayDateKey(dt));
+  }
+  return keys;
+}
+
+function getHourKey(refDate = new Date()): string {
+  return String(refDate.getHours()).padStart(2, '0');
+}
+
+function ensureBuffer(dateKey: string): PendingTelemetryBuffer {
+  if (!pendingBuffer || pendingBuffer.dateKey !== dateKey) {
+    pendingBuffer = {
+      dateKey,
+      reads: 0,
+      writes: 0,
+      deletes: 0,
+      hours: {},
+      byFeature: {},
+    };
+  }
+  return pendingBuffer;
+}
+
+function pruneOldRateEntries(nowMs: number) {
+  const cutoff = nowMs - RATE_WINDOW_MS;
+  while (recentOpsLog.length > 0 && recentOpsLog[0].ts < cutoff) {
+    recentOpsLog.shift();
+  }
+}
+
+export function getRecentOpsPerMinute(): {
+  readsPerMin: number;
+  writesPerMin: number;
+  deletesPerMin: number;
+} {
+  const now = Date.now();
+  pruneOldRateEntries(now);
+  let readsPerMin = 0;
+  let writesPerMin = 0;
+  let deletesPerMin = 0;
+  for (const item of recentOpsLog) {
+    if (item.op === 'read') readsPerMin += item.count;
+    else if (item.op === 'write') writesPerMin += item.count;
+    else deletesPerMin += item.count;
+  }
+  return { readsPerMin, writesPerMin, deletesPerMin };
+}
+
+export function getSessionTelemetryTotals() {
+  return { ...sessionTotals };
+}
+
+export function getPendingTelemetryTotals() {
+  return pendingBuffer
+    ? {
+        reads: pendingBuffer.reads,
+        writes: pendingBuffer.writes,
+        deletes: pendingBuffer.deletes,
+      }
+    : { reads: 0, writes: 0, deletes: 0 };
+}
+
+function startTelemetryLifecycleOnce() {
+  if (flushTimerStarted || typeof window === 'undefined') return;
+  flushTimerStarted = true;
+
+  window.setInterval(() => {
+    void flushTelemetryBuffer();
+  }, FLUSH_INTERVAL_MS);
+
+  const flushOnHide = () => {
+    if (
+      pendingBuffer &&
+      pendingBuffer.reads + pendingBuffer.writes + pendingBuffer.deletes >= 5
+    ) {
+      void flushTelemetryBuffer();
+    }
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) flushOnHide();
+  });
+  window.addEventListener('pagehide', flushOnHide);
+}
+
+/**
+ * Registra localmente uma operação Firestore e agenda flush agregado por hora/dia.
+ * Nunca dispara exceções nem realiza leituras extras.
+ */
+export function trackFirestoreOp(
+  op: FirestoreOpType,
+  count = 1,
+  feature = 'geral'
+): void {
+  const safeCount = Math.max(1, Math.round(count || 1));
+  const now = new Date();
+  const dateKey = getTodayDateKey(now);
+  const hourKey = getHourKey(now);
+
+  if (op === 'read') sessionTotals.reads += safeCount;
+  else if (op === 'write') sessionTotals.writes += safeCount;
+  else sessionTotals.deletes += safeCount;
+
+  recentOpsLog.push({ ts: now.getTime(), op, count: safeCount });
+  pruneOldRateEntries(now.getTime());
+
+  const buf = ensureBuffer(dateKey);
+  if (op === 'read') buf.reads += safeCount;
+  else if (op === 'write') buf.writes += safeCount;
+  else buf.deletes += safeCount;
+
+  if (!buf.hours[hourKey]) {
+    buf.hours[hourKey] = { reads: 0, writes: 0, deletes: 0 };
+  }
+  if (op === 'read') buf.hours[hourKey].reads += safeCount;
+  else if (op === 'write') buf.hours[hourKey].writes += safeCount;
+  else buf.hours[hourKey].deletes += safeCount;
+
+  const safeFeature = (feature || 'geral').replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 32);
+  buf.byFeature[safeFeature] = (buf.byFeature[safeFeature] || 0) + safeCount;
+
+  startTelemetryLifecycleOnce();
+}
+
+/**
+ * Persiste o lote pendente no documento agregado diário `system_metrics_daily/{YYYY-MM-DD}`.
+ */
+export async function flushTelemetryBuffer(): Promise<boolean> {
+  if (isFlushing || !pendingBuffer) return false;
+  if (!auth.currentUser) return false;
+
+  const totalPending =
+    pendingBuffer.reads + pendingBuffer.writes + pendingBuffer.deletes;
+  if (totalPending <= 0) return false;
+
+  const snapshot = pendingBuffer;
+  pendingBuffer = null;
+  isFlushing = true;
+
+  try {
+    const hoursUpdate: Record<string, any> = {};
+    for (const [hh, bucket] of Object.entries(snapshot.hours)) {
+      const hUpdate: Record<string, any> = {};
+      if (bucket.reads > 0) hUpdate.reads = increment(bucket.reads);
+      if (bucket.writes > 0) hUpdate.writes = increment(bucket.writes);
+      if (bucket.deletes > 0) hUpdate.deletes = increment(bucket.deletes);
+      if (Object.keys(hUpdate).length > 0) {
+        hoursUpdate[hh] = hUpdate;
+      }
+    }
+
+    const byFeatureUpdate: Record<string, any> = {};
+    for (const [feat, val] of Object.entries(snapshot.byFeature)) {
+      if (val > 0) byFeatureUpdate[feat] = increment(val);
+    }
+
+    const payload: Record<string, any> = {
+      dateKey: snapshot.dateKey,
+      updatedAt: new Date().toISOString(),
+    };
+    if (snapshot.reads > 0) payload.reads = increment(snapshot.reads);
+    if (snapshot.writes > 0) payload.writes = increment(snapshot.writes);
+    if (snapshot.deletes > 0) payload.deletes = increment(snapshot.deletes);
+    if (Object.keys(hoursUpdate).length > 0) payload.hours = hoursUpdate;
+    if (Object.keys(byFeatureUpdate).length > 0) payload.byFeature = byFeatureUpdate;
+
+    await setDoc(doc(db, 'system_metrics_daily', snapshot.dateKey), payload, {
+      merge: true,
+    });
+    return true;
+  } catch {
+    // Recoloca o saldo não enviado no buffer atual sem perder a contagem
+    const target = ensureBuffer(snapshot.dateKey);
+    target.reads += snapshot.reads;
+    target.writes += snapshot.writes;
+    target.deletes += snapshot.deletes;
+    for (const [hh, bucket] of Object.entries(snapshot.hours)) {
+      if (!target.hours[hh]) target.hours[hh] = { reads: 0, writes: 0, deletes: 0 };
+      target.hours[hh].reads += bucket.reads;
+      target.hours[hh].writes += bucket.writes;
+      target.hours[hh].deletes += bucket.deletes;
+    }
+    for (const [feat, val] of Object.entries(snapshot.byFeature)) {
+      target.byFeature[feat] = (target.byFeature[feat] || 0) + val;
+    }
+    return false;
+  } finally {
+    isFlushing = false;
+  }
+}
+
+export interface FirestoreHealthResult {
+  status: 'online' | 'degraded' | 'offline';
+  latencyMs: number | null;
+  checkedAt: string;
+  errorMessage?: string;
+}
+
+export async function checkFirestoreHealth(): Promise<FirestoreHealthResult> {
+  const started = performance.now();
+  try {
+    const todayKey = getTodayDateKey();
+    await getDoc(doc(db, 'system_metrics_daily', todayKey));
+    const latencyMs = Math.round(performance.now() - started);
+    return {
+      status: latencyMs > 1800 ? 'degraded' : 'online',
+      latencyMs,
+      checkedAt: new Date().toISOString(),
+    };
+  } catch (err: any) {
+    return {
+      status: 'offline',
+      latencyMs: null,
+      checkedAt: new Date().toISOString(),
+      errorMessage: err?.message || 'Falha ao consultar o Firestore.',
+    };
+  }
+}
+
+export interface AdminMonitoringSnapshot {
+  health: FirestoreHealthResult;
+  todayMetrics: FirestoreDailyMetricsDoc;
+  last15Days: FirestoreDailyMetricsDoc[];
+  totalRegisteredUsers: number;
+  totalStudents: number;
+  totalTeachers: number;
+  onlineUsersCount: number;
+  onlineStudentsCount: number;
+  activeExamClasses: Array<{ id: string; name: string; label: string; startedAt?: string | null }>;
+  recentOpsPerMin: { readsPerMin: number; writesPerMin: number; deletesPerMin: number };
+}
+
+function emptyDailyDoc(dateKey: string): FirestoreDailyMetricsDoc {
+  return {
+    dateKey,
+    reads: 0,
+    writes: 0,
+    deletes: 0,
+    hours: {},
+    byFeature: {},
+    updatedAt: '',
+  };
+}
+
+function normalizeDailyDoc(dateKey: string, raw: any): FirestoreDailyMetricsDoc {
+  if (!raw) return emptyDailyDoc(dateKey);
+  const rawHours = raw.hours && typeof raw.hours === 'object' ? raw.hours : {};
+  const hours: Record<string, FirestoreHourlyBucket> = {};
+  for (const [k, v] of Object.entries(rawHours)) {
+    const bucket = v as any;
+    hours[k] = {
+      reads: Number(bucket?.reads) || 0,
+      writes: Number(bucket?.writes) || 0,
+      deletes: Number(bucket?.deletes) || 0,
+    };
+  }
+  return {
+    dateKey: String(raw.dateKey || dateKey),
+    reads: Number(raw.reads) || 0,
+    writes: Number(raw.writes) || 0,
+    deletes: Number(raw.deletes) || 0,
+    hours,
+    byFeature: raw.byFeature && typeof raw.byFeature === 'object' ? raw.byFeature : {},
+    updatedAt: String(raw.updatedAt || ''),
+  };
+}
+
+/**
+ * Coleta visão consolidada para o Painel do Administrador (saúde, 15 dias, usuários online e provas ativas).
+ */
+export async function fetchAdminMonitoringSnapshot(): Promise<AdminMonitoringSnapshot> {
+  // Garante envio do que estiver acumulado no cliente antes da leitura
+  await flushTelemetryBuffer();
+
+  const dateKeys = getLast15DateKeys();
+  const todayKey = dateKeys[dateKeys.length - 1];
+  const minDateKey = dateKeys[0];
+
+  const healthPromise = checkFirestoreHealth();
+
+  const metricsPromise = getDocs(
+    query(
+      collection(db, 'system_metrics_daily'),
+      where('dateKey', '>=', minDateKey),
+      orderBy('dateKey', 'asc'),
+      limit(20)
+    )
+  ).catch(() => null);
+
+  const usersPromise = getDocs(collection(db, 'users')).catch(() => null);
+  const presencePromise = getDocs(
+    query(collection(db, 'class_presence'), where('isOnline', '==', true), limit(400))
+  ).catch(() => null);
+  const examClassesPromise = getDocs(
+    query(collection(db, 'classes'), where('classroomMode', '==', 'exam'), limit(50))
+  ).catch(() => null);
+
+  const [health, metricsSnap, usersSnap, presenceSnap, examClassesSnap] =
+    await Promise.all([
+      healthPromise,
+      metricsPromise,
+      usersPromise,
+      presencePromise,
+      examClassesPromise,
+    ]);
+
+  const metricsMap = new Map<string, FirestoreDailyMetricsDoc>();
+  metricsSnap?.forEach((d) => {
+    const normalized = normalizeDailyDoc(d.id, d.data());
+    metricsMap.set(normalized.dateKey, normalized);
+  });
+
+  const last15Days = dateKeys.map((dk) => metricsMap.get(dk) || emptyDailyDoc(dk));
+  const todayMetrics = metricsMap.get(todayKey) || emptyDailyDoc(todayKey);
+
+  // Soma o que eventualmente ainda está pendente no navegador atual para visualização instantânea
+  const pending = pendingBuffer;
+  if (pending && pending.dateKey === todayKey) {
+    todayMetrics.reads += pending.reads;
+    todayMetrics.writes += pending.writes;
+    todayMetrics.deletes += pending.deletes;
+  }
+
+  let totalRegisteredUsers = 0;
+  let totalStudents = 0;
+  let totalTeachers = 0;
+  usersSnap?.forEach((d) => {
+    const u = d.data() as UserProfile;
+    totalRegisteredUsers++;
+    if (u.role === 'aluno') totalStudents++;
+    else if (u.role === 'professor' || u.role === 'admin') totalTeachers++;
+  });
+
+  const nowMs = Date.now();
+  const onlineUidSet = new Set<string>();
+  const onlineStudentUidSet = new Set<string>();
+  presenceSnap?.forEach((d) => {
+    const p = d.data() as ClassPresenceItem;
+    const ts = p.lastSeenAt ? new Date(p.lastSeenAt).getTime() : 0;
+    // Considera online nos últimos 7 minutos
+    if (p.isOnline && ts > 0 && nowMs - ts <= 7 * 60 * 1000) {
+      onlineUidSet.add(p.uid);
+      if (p.role === 'aluno') {
+        onlineStudentUidSet.add(p.uid);
+      }
+    }
+  });
+
+  const activeExamClasses: AdminMonitoringSnapshot['activeExamClasses'] = [];
+  examClassesSnap?.forEach((d) => {
+    const c = d.data() as ClassItem;
+    activeExamClasses.push({
+      id: d.id,
+      name: c.name,
+      label: c.activeExamSessionLabel || 'Avaliação Ativa',
+      startedAt: c.activeExamStartedAt || null,
+    });
+  });
+
+  return {
+    health,
+    todayMetrics,
+    last15Days,
+    totalRegisteredUsers,
+    totalStudents,
+    totalTeachers,
+    onlineUsersCount: onlineUidSet.size,
+    onlineStudentsCount: onlineStudentUidSet.size,
+    activeExamClasses,
+    recentOpsPerMin: getRecentOpsPerMinute(),
+  };
+}

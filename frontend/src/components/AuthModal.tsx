@@ -42,6 +42,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   // Estados de Operação e Feedback
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [googleHelpVisible, setGoogleHelpVisible] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
 
@@ -49,6 +50,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     if (isOpen) {
       setTab(initialTab);
       setErrorMessage(null);
+      setGoogleHelpVisible(false);
       setSuccessMessage(null);
     }
   }, [isOpen, initialTab]);
@@ -196,7 +198,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       }
     } catch (err: any) {
       console.error('[SQL Editor Firebase Google Auth Error]', err);
-      setErrorMessage(getFirebaseErrorMessage(err?.code || ''));
+      const code = err?.code || '';
+      setErrorMessage(getFirebaseErrorMessage(code));
+      if (
+        !code ||
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/popup-blocked' ||
+        code === 'auth/unauthorized-domain' ||
+        code === 'auth/operation-not-allowed' ||
+        code === 'auth/cancelled-popup-request'
+      ) {
+        setGoogleHelpVisible(true);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -361,6 +374,29 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <div className="p-3.5 rounded-xl bg-red-500/15 border border-red-500/30 text-red-500 text-xs flex items-start gap-2.5 animate-fadeIn">
               <span className="material-symbols-outlined text-[18px] shrink-0 mt-0.5">error</span>
               <div className="flex-1 leading-relaxed">{errorMessage}</div>
+            </div>
+          )}
+
+          {googleHelpVisible && (
+            <div className="p-3.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-xs space-y-2 animate-fadeIn">
+              <div className="flex items-start gap-2 text-amber-300 font-bold">
+                <span className="material-symbols-outlined text-[18px] shrink-0">school</span>
+                <span>Conta Google SENAI mostrando &quot;Acesso bloqueado&quot;?</span>
+              </div>
+              <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                Políticas do Google Workspace for Education podem bloquear logins OAuth em contas institucionais. Se você <strong>já tem conta cadastrada</strong> no SQLEditor, defina uma senha para entrar com o mesmo e-mail sem perder suas turmas nem avaliações entregues:
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setGoogleHelpVisible(false);
+                  setErrorMessage(null);
+                  setTab('forgot');
+                }}
+                className="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs cursor-pointer transition-colors"
+              >
+                Definir senha para entrar com meu e-mail SENAI
+              </button>
             </div>
           )}
 

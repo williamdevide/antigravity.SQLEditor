@@ -15,6 +15,7 @@ import {
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { withFirestoreTimeout } from './firestoreUtils';
+import { trackFirestoreOp } from './firestoreTelemetryService';
 import {
   EXAM_ALERT_TYPE_LABELS,
   extractTimestampMs,
@@ -40,7 +41,7 @@ import type {
   UserRole,
 } from '../types';
 
-const PRESENCE_THROTTLE_MS = 90000;
+const PRESENCE_THROTTLE_MS = 150000;
 const lastPresenceWriteByKey = new Map<string, { atMs: number; isOnline: boolean }>();
 
 /**
@@ -96,6 +97,7 @@ export async function updateClassPresence(params: {
       8000,
       'atualizar presença na turma'
     );
+    trackFirestoreOp('write', 1, 'presence');
   } catch (err) {
     // Reverte controle de throttle em caso de falha para permitir nova tentativa
     if (prevWrite) {
@@ -136,7 +138,7 @@ export function subscribeToClassPresence(
         rawLastSeenAt,
         nowMs,
         serverClockOffsetMs,
-        300000
+        420000
       );
       return {
         ...docData,
@@ -152,6 +154,7 @@ export function subscribeToClassPresence(
   const unsub = onSnapshot(
     q,
     (snap) => {
+      trackFirestoreOp('read', Math.max(1, snap.docChanges().length || snap.size), 'presence');
       const nextRaw: typeof latestRawItems = [];
       snap.forEach((d) => {
         const data = d.data({ serverTimestamps: 'estimate' }) as ClassPresenceItem;
@@ -224,6 +227,7 @@ export async function sendClassMessage(params: {
   if (params.scriptContent) payload.scriptContent = params.scriptContent;
 
   const docRef = await addDoc(collection(db, 'class_messages'), payload);
+  trackFirestoreOp('write', 1, 'chat');
   return { id: docRef.id, ...payload };
 }
 
@@ -245,6 +249,7 @@ export function subscribeToClassMessages(
   return onSnapshot(
     q,
     (snap) => {
+      trackFirestoreOp('read', Math.max(1, snap.docChanges().length || snap.size), 'chat');
       const msgs: ClassMessageItem[] = [];
       snap.forEach((d) => {
         const item = { id: d.id, ...(d.data() as Omit<ClassMessageItem, 'id'>) };
@@ -372,23 +377,30 @@ export function formatClassMessagesToMarkdown(
 }
 
 /**
- * Marca um conjunto de mensagens como lidas pelo usuário informado
+ * Marca um conjunto de mensagens como lidas pelo usuário informado usando writeBatch
  */
 export async function markClassMessagesAsRead(messageIds: string[], uid: string): Promise<void> {
-  if (!uid || messageIds.length === 0) return;
-  for (const id of messageIds) {
+  const uniqueIds = Array.from(new Set(messageIds.filter(Boolean)));
+  if (!uid || uniqueIds.length === 0) return;
+  for (let i = 0; i < uniqueIds.length; i += MESSAGE_BATCH_CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + MESSAGE_BATCH_CHUNK_SIZE);
     try {
-      await updateDoc(doc(db, 'class_messages', id), {
-        readBy: arrayUnion(uid),
+      const batch = writeBatch(db);
+      chunk.forEach((id) => {
+        batch.update(doc(db, 'class_messages', id), {
+          readBy: arrayUnion(uid),
+        });
       });
+      await batch.commit();
+      trackFirestoreOp('write', chunk.length, 'chat');
     } catch (_) {
-      // Silencioso caso a mensagem já tenha sido excluída
+      // Silencioso caso alguma mensagem já tenha sido excluída
     }
   }
 }
 
 /**
- * Registra uma ocorrência / alerta anti-trapaça durante o Modo Avaliação
+ * Registra uma ocorrência / alerta anti-trapaça durante o Modo Avaliação (com evidências)
  */
 export async function reportExamAlert(params: {
   classId: string;
@@ -399,6 +411,11 @@ export async function reportExamAlert(params: {
   details: string;
   examSessionId?: string | null;
   examSessionLabel?: string | null;
+  clipboardContent?: string | null;
+  screenshotDataUrl?: string | null;
+  screenshotSource?: 'screen_share' | 'dom_canvas' | null;
+  examSqlSnapshot?: string | null;
+  activeTabTitle?: string | null;
 }): Promise<boolean> {
   if (!params.classId || !params.studentUid) return false;
   try {
@@ -418,11 +435,27 @@ export async function reportExamAlert(params: {
     if (params.examSessionLabel) {
       payload.examSessionLabel = params.examSessionLabel.slice(0, 120);
     }
+    if (params.clipboardContent !== undefined && params.clipboardContent !== null) {
+      payload.clipboardContent = String(params.clipboardContent).slice(0, 4800);
+    }
+    if (params.screenshotDataUrl) {
+      payload.screenshotDataUrl = String(params.screenshotDataUrl).slice(0, 175000);
+    }
+    if (params.screenshotSource) {
+      payload.screenshotSource = params.screenshotSource;
+    }
+    if (params.examSqlSnapshot !== undefined && params.examSqlSnapshot !== null) {
+      payload.examSqlSnapshot = String(params.examSqlSnapshot).slice(0, 24000);
+    }
+    if (params.activeTabTitle) {
+      payload.activeTabTitle = String(params.activeTabTitle).slice(0, 200);
+    }
     await withFirestoreTimeout(
       addDoc(collection(db, 'exam_alerts'), payload),
       10000,
       'registrar alerta de avaliação'
     );
+    trackFirestoreOp('write', 1, 'exam_alerts');
     return true;
   } catch (err) {
     console.warn('[ClassroomRealtime] Erro ao reportar alerta de avaliação:', err);
@@ -445,6 +478,7 @@ export function subscribeToClassExamAlerts(
   return onSnapshot(
     q,
     (snap) => {
+      trackFirestoreOp('read', Math.max(1, snap.docChanges().length || snap.size), 'exam_alerts');
       const list: ExamAlertItem[] = [];
       snap.forEach((d) => {
         list.push({ id: d.id, ...(d.data() as Omit<ExamAlertItem, 'id'>) });
@@ -531,6 +565,11 @@ export async function syncStudentLiveState(params: {
   lastQueryError?: string;
   lastQuerySummary?: string;
   violationCount?: number;
+  examSessionId?: string | null;
+  examStudentStatus?: 'in_progress' | 'submitted' | 'reopened' | null;
+  examSubmittedAt?: string | null;
+  answeredQuestions?: number | null;
+  totalQuestions?: number | null;
 }): Promise<void> {
   if (!params.classId || !params.studentUid) return;
   const docId = `${params.classId}_${params.studentUid}`;
@@ -560,11 +599,48 @@ export async function syncStudentLiveState(params: {
     if (params.lastQueryError !== undefined) payload.lastQueryError = params.lastQueryError.slice(0, 1000);
     if (params.lastQuerySummary !== undefined) payload.lastQuerySummary = params.lastQuerySummary.slice(0, 1000);
     if (params.violationCount !== undefined) payload.violationCount = params.violationCount;
+    if (params.examSessionId !== undefined) payload.examSessionId = params.examSessionId;
+    if (params.examStudentStatus !== undefined) payload.examStudentStatus = params.examStudentStatus;
+    if (params.examSubmittedAt !== undefined) payload.examSubmittedAt = params.examSubmittedAt;
+    if (params.answeredQuestions !== undefined) payload.answeredQuestions = params.answeredQuestions;
+    if (params.totalQuestions !== undefined) payload.totalQuestions = params.totalQuestions;
 
     await setDoc(doc(db, 'student_live_state', docId), payload, { merge: true });
+    trackFirestoreOp('write', 1, 'live_state');
   } catch (err) {
     console.warn('[ClassroomRealtime] Erro ao sincronizar estado ao vivo do aluno:', err);
   }
+}
+
+/**
+ * Permite ao professor reabrir uma avaliação em andamento para um aluno que já entregou.
+ */
+export async function reopenExamForStudent(params: {
+  classId: string;
+  studentUid: string;
+  examSessionId: string;
+  teacherUid: string;
+}): Promise<void> {
+  if (!params.classId || !params.studentUid || !params.examSessionId) return;
+  const docId = `${params.classId}_${params.studentUid}`;
+  const nowIso = new Date().toISOString();
+  await setDoc(
+    doc(db, 'student_live_state', docId),
+    {
+      id: docId,
+      classId: params.classId.slice(0, 128),
+      studentUid: params.studentUid.slice(0, 128),
+      examSessionId: params.examSessionId.slice(0, 128),
+      examStudentStatus: 'reopened',
+      examReopenedAt: nowIso,
+      examReopenedBy: params.teacherUid.slice(0, 128),
+      isFrozen: false,
+      frozenMessage: '',
+      updatedAt: nowIso,
+    },
+    { merge: true }
+  );
+  trackFirestoreOp('write', 1, 'exam_reopen');
 }
 
 /**
@@ -582,6 +658,7 @@ export function subscribeToClassLiveStates(
   return onSnapshot(
     q,
     (snap) => {
+      trackFirestoreOp('read', Math.max(1, snap.docChanges().length || snap.size), 'live_state');
       const list: StudentLiveStateItem[] = [];
       snap.forEach((d) => {
         list.push({ id: d.id, ...(d.data() as Omit<StudentLiveStateItem, 'id'>) });
@@ -610,6 +687,7 @@ export function subscribeToOwnLiveState(
   return onSnapshot(
     doc(db, 'student_live_state', docId),
     (snap) => {
+      trackFirestoreOp('read', 1, 'live_state');
       if (snap.exists()) {
         callback({ id: snap.id, ...(snap.data() as Omit<StudentLiveStateItem, 'id'>) });
       } else {

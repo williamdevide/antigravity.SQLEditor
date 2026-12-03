@@ -50,6 +50,12 @@ rules_version = '2';
 //   - activeExamSessionId: string (opcional/null, tamanho até 128) - ID da sessão de avaliação ativa (null ao encerrar)
 //   - activeExamSessionLabel: string (opcional/null, tamanho até 120) - Rótulo da sessão de avaliação ativa (null ao encerrar)
 //   - activeExamStartedAt: string (tamanho até 50) ou timestamp (opcional/null) - Data/hora de início da sessão de avaliação ativa (null ao encerrar)
+//   - activeExamDurationMinutes: number (opcional/null) - Duração prevista em minutos
+//   - activeExamTimeoutPolicy: string (opcional/null, 'extra_time' | 'auto_close') - Política ao esgotar o cronômetro
+//   - activeExamRequireScreenCapture: bool (opcional/null) - Solicita captura de tela híbrida
+//   - activeExamTotalQuestions: number (opcional/null, 0 a 500) - Total de questões da avaliação ativa
+//   - activeExamEndedAt: string (tamanho até 50) ou timestamp (opcional/null) - Timestamp de encerramento manual
+//   - lastEndedExamSessionId: string (opcional/null, tamanho até 128) - Última sessão de avaliação encerrada
 //   - examAutoOpenScriptIds: list (opcional/null, máx 50 elementos) - Lista de IDs de scripts de avaliação abertos automaticamente para os alunos
 //   - updatedAt: string (tamanho até 50) ou timestamp (opcional/null) - Data/hora da última atualização
 //   - id: string (opcional/null, tamanho até 128) - ID do documento da turma
@@ -107,6 +113,9 @@ rules_version = '2';
 //   - autoGradeDetails: map (opcional, máx 50 chaves) - Detalhes estruturados da correção automática
 //   - isTemporary: bool (opcional) - Indicador de script temporário (backup pré-avaliação)
 //   - submittedAt: string (opcional, null ou tamanho até 50) - Data ISO de envio da resolução de avaliação
+//   - submittedInExtraTime: bool (opcional/null) - Indica se foi entregue após o tempo regular
+//   - extraTimeMinutes: number (opcional/null, 0 a 10000) - Minutos excedentes no momento da entrega
+//   - forcedSubmission: bool (opcional/null) - Indica se a entrega foi forçada por timeout
 //   - examSessionId: string (opcional/null, tamanho até 128) - ID da sessão de avaliação vinculada
 //   - examSessionLabel: string (opcional/null, tamanho até 150) - Rótulo da sessão de avaliação vinculada
 //   - submissionVersion: number (opcional/null) - Versão sequencial da entrega de avaliação
@@ -165,6 +174,11 @@ rules_version = '2';
 //   - examSessionLabel: string (opcional/null, tamanho até 120) - Rótulo da sessão de avaliação vinculada à ocorrência
 //   - createdAt: string (tamanho até 50) ou timestamp (opcional) - Data/hora da ocorrência (imutável)
 //   - acknowledged: bool (opcional) - Indicador de ciência/confirmação pelo professor
+//   - clipboardContent: string (opcional/null, tamanho até 5000) - Conteúdo capturado em colagem/arraste bloqueado
+//   - screenshotDataUrl: string (opcional/null, tamanho até 180000) - Print compacto em base64
+//   - screenshotSource: string (opcional/null, 'screen_share' | 'dom_canvas') - Origem do print capturado
+//   - examSqlSnapshot: string (opcional/null, tamanho até 25000) - Snapshot do SQL da prova no instante do alerta
+//   - activeTabTitle: string (opcional/null, tamanho até 250) - Título da aba ativa no momento do alerta
 //
 // 9. Coleção: student_live_state/{stateId} (Estado ao Vivo do Editor do Aluno)
 // Document ID: ID no formato `${classId}_${studentUid}`
@@ -184,6 +198,13 @@ rules_version = '2';
 //   - isFrozen: bool (opcional) - Indica se o editor do aluno está congelado pelo docente
 //   - frozenMessage: string (opcional, tamanho até 1000) - Mensagem exibida ao aluno durante o bloqueio
 //   - violationCount: int (opcional, >= 0) - Contador de ocorrências durante a avaliação
+//   - examSessionId: string (opcional/null, tamanho até 120) - ID da sessão de avaliação vinculada
+//   - examStudentStatus: string (opcional/null, 'in_progress' | 'submitted' | 'reopened') - Status do aluno na avaliação
+//   - examSubmittedAt: string (opcional/null, tamanho até 64) - Data/hora da entrega do aluno
+//   - examReopenedAt: string (opcional/null, tamanho até 64) - Data/hora da reabertura pelo docente
+//   - examReopenedBy: string (opcional/null, tamanho até 128) - UID do docente que reabriu a avaliação
+//   - answeredQuestions: number (opcional/null, 0 a 500) - Quantidade de questões respondidas
+//   - totalQuestions: number (opcional/null, 0 a 500) - Total de questões da avaliação
 //   - updatedAt: string (tamanho até 50) ou timestamp (opcional) - Data ISO da última atualização
 //
 // 10. Coleção: exam_logs/{logId} (Log Imutável de Auditoria de Avaliações)
@@ -197,6 +218,17 @@ rules_version = '2';
 //   - details: string (obrigatório, tamanho 1 a 1500) - Descrição detalhada da ação
 //   - timestamp: string (obrigatório, tamanho até 50) - Data/hora ISO da operação
 //   - id, examSessionId, examSessionLabel, studentUid, studentName, submissionId (opcionais/null)
+//
+// 11. Coleção: system_metrics_daily/{dateId} (Métricas Diárias de Consumo Firestore)
+// Document ID: Data no formato YYYY-MM-DD
+// Campos:
+//   - dateKey: string (obrigatório, formato YYYY-MM-DD igual ao dateId)
+//   - reads: number (opcional, >= 0) - Contador agregado de leituras
+//   - writes: number (opcional, >= 0) - Contador agregado de gravações
+//   - deletes: number (opcional, >= 0) - Contador agregado de exclusões
+//   - hours: map (opcional, máx 24 chaves) - Sub-contadores por hora ('00'..'23')
+//   - byFeature: map (opcional, máx 40 chaves) - Sub-contadores por funcionalidade
+//   - updatedAt: string (opcional, tamanho até 64) - Data ISO da última atualização
 //
 // ===============================================================
 
@@ -333,6 +365,9 @@ service cloud.firestore {
         (!('activeExamSessionLabel' in data) || data.activeExamSessionLabel == null || (data.activeExamSessionLabel is string && data.activeExamSessionLabel.size() <= 120)) &&
         (!('activeExamStartedAt' in data) || data.activeExamStartedAt == null || (data.activeExamStartedAt is string && data.activeExamStartedAt.size() <= 50) || data.activeExamStartedAt is timestamp) &&
         (!('activeExamDurationMinutes' in data) || data.activeExamDurationMinutes == null || data.activeExamDurationMinutes is int || data.activeExamDurationMinutes is number) &&
+        (!('activeExamTimeoutPolicy' in data) || data.activeExamTimeoutPolicy == null || (data.activeExamTimeoutPolicy is string && (data.activeExamTimeoutPolicy in ['extra_time', 'auto_close']))) &&
+        (!('activeExamRequireScreenCapture' in data) || data.activeExamRequireScreenCapture == null || data.activeExamRequireScreenCapture is bool) &&
+        (!('activeExamTotalQuestions' in data) || data.activeExamTotalQuestions == null || ((data.activeExamTotalQuestions is int || data.activeExamTotalQuestions is float) && data.activeExamTotalQuestions >= 0 && data.activeExamTotalQuestions <= 500)) &&
         (!('activeExamEndedAt' in data) || data.activeExamEndedAt == null || (data.activeExamEndedAt is string && data.activeExamEndedAt.size() <= 50) || data.activeExamEndedAt is timestamp) &&
         (!('lastEndedExamSessionId' in data) || data.lastEndedExamSessionId == null || (data.lastEndedExamSessionId is string && data.lastEndedExamSessionId.size() <= 128)) &&
         (!('examAutoOpenScriptIds' in data) || data.examAutoOpenScriptIds == null || (data.examAutoOpenScriptIds is list && data.examAutoOpenScriptIds.size() <= 50)) &&
@@ -365,6 +400,9 @@ service cloud.firestore {
         (!('autoGradeDetails' in data) || data.autoGradeDetails == null || (data.autoGradeDetails is map && data.autoGradeDetails.size() <= 50)) &&
         (!('isTemporary' in data) || data.isTemporary == null || data.isTemporary is bool) &&
         (!('submittedAt' in data) || data.submittedAt == null || (data.submittedAt is string && data.submittedAt.size() <= 50)) &&
+        (!('submittedInExtraTime' in data) || data.submittedInExtraTime == null || data.submittedInExtraTime is bool) &&
+        (!('extraTimeMinutes' in data) || data.extraTimeMinutes == null || ((data.extraTimeMinutes is int || data.extraTimeMinutes is float) && data.extraTimeMinutes >= 0 && data.extraTimeMinutes <= 10000)) &&
+        (!('forcedSubmission' in data) || data.forcedSubmission == null || data.forcedSubmission is bool) &&
         (!('examSessionId' in data) || data.examSessionId == null || (data.examSessionId is string && data.examSessionId.size() <= 128)) &&
         (!('examSessionLabel' in data) || data.examSessionLabel == null || (data.examSessionLabel is string && data.examSessionLabel.size() <= 150)) &&
         (!('submissionVersion' in data) || data.submissionVersion == null || data.submissionVersion is int || data.submissionVersion is number) &&
@@ -461,7 +499,12 @@ service cloud.firestore {
         (!('examSessionId' in data) || data.examSessionId == null || (data.examSessionId is string && data.examSessionId.size() <= 128)) &&
         (!('examSessionLabel' in data) || data.examSessionLabel == null || (data.examSessionLabel is string && data.examSessionLabel.size() <= 120)) &&
         (!('createdAt' in data) || data.createdAt == null || (data.createdAt is string && data.createdAt.size() <= 50) || data.createdAt is timestamp) &&
-        (!('acknowledged' in data) || data.acknowledged == null || data.acknowledged is bool);
+        (!('acknowledged' in data) || data.acknowledged == null || data.acknowledged is bool) &&
+        (!('clipboardContent' in data) || data.clipboardContent == null || (data.clipboardContent is string && data.clipboardContent.size() <= 5000)) &&
+        (!('screenshotDataUrl' in data) || data.screenshotDataUrl == null || (data.screenshotDataUrl is string && data.screenshotDataUrl.size() <= 180000)) &&
+        (!('screenshotSource' in data) || data.screenshotSource == null || (data.screenshotSource is string && (data.screenshotSource in ['screen_share', 'dom_canvas']))) &&
+        (!('examSqlSnapshot' in data) || data.examSqlSnapshot == null || (data.examSqlSnapshot is string && data.examSqlSnapshot.size() <= 25000)) &&
+        (!('activeTabTitle' in data) || data.activeTabTitle == null || (data.activeTabTitle is string && data.activeTabTitle.size() <= 250));
     }
 
     // Validador de esquema e limites para a coleção 'student_live_state'
@@ -481,6 +524,13 @@ service cloud.firestore {
         (!('isFrozen' in data) || data.isFrozen == null || data.isFrozen is bool) &&
         (!('frozenMessage' in data) || data.frozenMessage == null || (data.frozenMessage is string && data.frozenMessage.size() <= 1000)) &&
         (!('violationCount' in data) || data.violationCount == null || (data.violationCount is int && data.violationCount >= 0)) &&
+        (!('examSessionId' in data) || data.examSessionId == null || (data.examSessionId is string && data.examSessionId.size() <= 120)) &&
+        (!('examStudentStatus' in data) || data.examStudentStatus == null || (data.examStudentStatus is string && (data.examStudentStatus in ['in_progress', 'submitted', 'reopened']))) &&
+        (!('examSubmittedAt' in data) || data.examSubmittedAt == null || (data.examSubmittedAt is string && data.examSubmittedAt.size() <= 64)) &&
+        (!('examReopenedAt' in data) || data.examReopenedAt == null || (data.examReopenedAt is string && data.examReopenedAt.size() <= 64)) &&
+        (!('examReopenedBy' in data) || data.examReopenedBy == null || (data.examReopenedBy is string && data.examReopenedBy.size() <= 128)) &&
+        (!('answeredQuestions' in data) || data.answeredQuestions == null || ((data.answeredQuestions is int || data.answeredQuestions is float) && data.answeredQuestions >= 0 && data.answeredQuestions <= 500)) &&
+        (!('totalQuestions' in data) || data.totalQuestions == null || ((data.totalQuestions is int || data.totalQuestions is float) && data.totalQuestions >= 0 && data.totalQuestions <= 500)) &&
         (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is string && data.updatedAt.size() <= 50) || data.updatedAt is timestamp);
     }
 
@@ -496,6 +546,9 @@ service cloud.firestore {
         (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 128)) &&
         (!('endedAt' in data) || data.endedAt == null || (data.endedAt is string && data.endedAt.size() <= 50)) &&
         (!('durationMinutes' in data) || data.durationMinutes == null || data.durationMinutes is int || data.durationMinutes is number) &&
+        (!('timeoutPolicy' in data) || data.timeoutPolicy == null || (data.timeoutPolicy is string && (data.timeoutPolicy in ['extra_time', 'auto_close']))) &&
+        (!('requireScreenCapture' in data) || data.requireScreenCapture == null || data.requireScreenCapture is bool) &&
+        (!('totalQuestions' in data) || data.totalQuestions == null || ((data.totalQuestions is int || data.totalQuestions is float) && data.totalQuestions >= 0 && data.totalQuestions <= 500)) &&
         (!('maxScore' in data) || data.maxScore == null || data.maxScore is int || data.maxScore is number) &&
         (!('examScriptIds' in data) || data.examScriptIds == null || (data.examScriptIds is list && data.examScriptIds.size() <= 50)) &&
         (!('autoOpenScriptIds' in data) || data.autoOpenScriptIds == null || (data.autoOpenScriptIds is list && data.autoOpenScriptIds.size() <= 50));
@@ -507,6 +560,8 @@ service cloud.firestore {
         data.action is string && (data.action in [
           'EXAM_CREATED',
           'EXAM_ENDED',
+          'EXAM_AUTO_ENDED',
+          'EXAM_REOPENED_FOR_STUDENT',
           'EXAM_RENAMED',
           'EXAM_DELETED',
           'SUBMISSION_GRADED',
@@ -515,6 +570,7 @@ service cloud.firestore {
           'BATCH_GRADED',
           'GRADES_PUBLISHED_BATCH',
           'SUBMISSION_MANUAL_CREATED',
+          'SUBMISSION_FORCED_TIMEOUT',
           'SUBMISSION_DELETED',
           'BACKUP_EXPORTED',
           'BACKUP_IMPORTED',
@@ -531,6 +587,20 @@ service cloud.firestore {
         (!('studentUid' in data) || data.studentUid == null || (data.studentUid is string && data.studentUid.size() <= 128)) &&
         (!('studentName' in data) || data.studentName == null || (data.studentName is string && data.studentName.size() <= 120)) &&
         (!('submissionId' in data) || data.submissionId == null || (data.submissionId is string && data.submissionId.size() <= 128));
+    }
+
+    // Validador de esquema e limites para a coleção 'system_metrics_daily'
+    // Compatível com operações atômicas increment() e limites rígidos contra DoS/poluição de esquema
+    function isValidSystemMetricsDaily(data) {
+      return data.keys().hasOnly(['dateKey', 'reads', 'writes', 'deletes', 'hours', 'byFeature', 'updatedAt']) &&
+        data.dateKey is string &&
+        data.dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        (!('reads' in data) || ((data.reads is int || data.reads is float) && data.reads >= 0)) &&
+        (!('writes' in data) || ((data.writes is int || data.writes is float) && data.writes >= 0)) &&
+        (!('deletes' in data) || ((data.deletes is int || data.deletes is float) && data.deletes >= 0)) &&
+        (!('hours' in data) || (data.hours is map && data.hours.size() <= 24)) &&
+        (!('byFeature' in data) || (data.byFeature is map && data.byFeature.size() <= 40)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     // ===============================================================
@@ -790,16 +860,17 @@ service cloud.firestore {
                        (request.resource.data.uid == request.auth.uid || isAdmin());
 
       // Atualização: o próprio usuário atualizando seu status online/heartbeat ou Administrador
+      // Avalia o próprio usuário ANTES de isAdmin() para evitar leitura fantasma de cota via isDocAdmin()
       // uid e classId permanecem imutáveis para não-administradores
       allow update: if isAuthenticated() &&
                        isValidClassPresence(request.resource.data) &&
                        (
-                         isAdmin() ||
                          (
                            resource.data.uid == request.auth.uid &&
                            request.resource.data.uid == resource.data.uid &&
                            request.resource.data.classId == resource.data.classId
-                         )
+                         ) ||
+                         isAdmin()
                        );
 
       // Exclusão: o próprio usuário ou Administrador
@@ -830,13 +901,24 @@ service cloud.firestore {
                        );
 
       // Atualização:
+      // - Confirmação de leitura (readBy) pelo destinatário ou em mensagens coletivas ('all') — avaliado antes para evitar leituras fantasmas de cota
+      // - Remetente original (mantendo senderUid, classId e createdAt imutáveis, proibido de alterar archived/archivedAt/archivedBy) — avaliado antes para evitar leituras fantasmas de cota
       // - Administrador (acesso total, sujeito ao validador de esquema)
       // - Professor da turma (pode arquivar/desarquivar e editar mantendo senderUid, classId e createdAt imutáveis, sem forjar archivedBy de terceiros)
-      // - Remetente original (mantendo senderUid, classId e createdAt imutáveis, proibido de alterar archived/archivedAt/archivedBy)
-      // - Confirmação de leitura (readBy) pelo destinatário ou em mensagens coletivas ('all')
       allow update: if isAuthenticated() &&
                        isValidClassMessage(request.resource.data) &&
                        (
+                         (
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy']) &&
+                           (resource.data.get('recipientUid', 'all') in ['all', '', null] || resource.data.recipientUid == request.auth.uid)
+                         ) ||
+                         (
+                           resource.data.senderUid == request.auth.uid &&
+                           request.resource.data.senderUid == resource.data.senderUid &&
+                           request.resource.data.classId == resource.data.classId &&
+                           (!('createdAt' in resource.data) || resource.data.createdAt == null || request.resource.data.createdAt == resource.data.createdAt) &&
+                           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['archived', 'archivedAt', 'archivedBy'])
+                         ) ||
                          isAdmin() ||
                          (
                            isClassTeacher(resource.data.classId) &&
@@ -849,17 +931,6 @@ service cloud.firestore {
                              request.resource.data.archivedBy == null ||
                              request.resource.data.archivedBy == request.auth.uid
                            )
-                         ) ||
-                         (
-                           resource.data.senderUid == request.auth.uid &&
-                           request.resource.data.senderUid == resource.data.senderUid &&
-                           request.resource.data.classId == resource.data.classId &&
-                           (!('createdAt' in resource.data) || resource.data.createdAt == null || request.resource.data.createdAt == resource.data.createdAt) &&
-                           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['archived', 'archivedAt', 'archivedBy'])
-                         ) ||
-                         (
-                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy']) &&
-                           (resource.data.get('recipientUid', 'all') in ['all', '', null] || resource.data.recipientUid == request.auth.uid)
                          )
                        );
 
@@ -910,14 +981,19 @@ service cloud.firestore {
                        isValidStudentLiveState(request.resource.data) &&
                        (request.resource.data.studentUid == request.auth.uid || isAdmin());
 
-      // Atualização: Administrador, professor da turma (congelar/descongelar editor) ou próprio aluno
+      // Atualização: próprio aluno (avaliado ANTES de isAdmin()/isClassTeacher() para evitar leitura fantasma de cota), Administrador ou professor da turma
       // studentUid e classId permanecem imutáveis para não-administradores
       allow update: if isAuthenticated() &&
                        isValidStudentLiveState(request.resource.data) &&
                        (
+                         (
+                           resource.data.studentUid == request.auth.uid &&
+                           request.resource.data.studentUid == resource.data.studentUid &&
+                           request.resource.data.classId == resource.data.classId
+                         ) ||
                          isAdmin() ||
                          (
-                           (resource.data.studentUid == request.auth.uid || isClassTeacher(resource.data.classId)) &&
+                           isClassTeacher(resource.data.classId) &&
                            request.resource.data.studentUid == resource.data.studentUid &&
                            request.resource.data.classId == resource.data.classId
                          )
@@ -965,6 +1041,23 @@ service cloud.firestore {
 
       // Atualização e Exclusão: estritamente proibidos para garantir imutabilidade do log
       allow update, delete: if false;
+    }
+
+    // ===============================================================
+    // Coleção: system_metrics_daily/{dateId} (Métricas Diárias Firestore)
+    // ===============================================================
+    match /system_metrics_daily/{dateId} {
+      // Leitura: exclusivamente Administradores
+      allow get, list: if isAuthenticated() && isAdmin();
+
+      // Criação e Atualização: usuários autenticados registrando telemetria diária agregada (compatível com increment())
+      allow create, update: if isAuthenticated() &&
+                               dateId.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+                               isValidSystemMetricsDaily(request.resource.data) &&
+                               request.resource.data.dateKey == dateId;
+
+      // Exclusão: exclusivamente Administradores
+      allow delete: if isAuthenticated() && isAdmin();
     }
 
     // ===============================================================

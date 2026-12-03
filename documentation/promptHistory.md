@@ -4626,3 +4626,43 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Aplicado `grid grid-cols-1 md:grid-cols-2 gap-3 items-stretch` no container de comparação de cada questão, com colunas `flex flex-col gap-1 min-w-0 h-full` e `<pre className="flex-1 m-0 ...">` sem `max-h-36` nem `overflow-y-auto`, garantindo altura idêntica entre "SQL do Aluno (sem comentários)" e "Gabarito Oficial (sem comentários)".
 2. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionado teste `10.10` validando `items-stretch`, `flex-col h-full`, `flex-1` nos dois `<pre>` e remoção de `max-h-36`.
+
+---
+
+### Prompt 59
+```text
+/agente-orquestrador /grill-me /goal agora vamos para alguns outros erros ou mudanças:
+- percebi hoje que alguns alunos que já tem conta cadastrada (contas google senai) não conseguiam logar e dava acesso bloqueado, não sei se o problema é nosso, preciso que você teste.
+- quando o aluno entregar a avaliação com sucesso, quero que já feche a avaliação para ele (como se eu tivesse encerrado a avaliação) e ele volta ao modo normal. mas se o professor quiser pode reabrir a avaliação para o aluno (desde que a avaliação ainda esteja em andamento).
+- ao criar uma avaliação o professor escolhe se no final do tempo da avaliação o cronometro continua como tempo extra até o professor finalizar manualmente (nesse caso registra quais alunos entregaram no tempo extra), ou se ao encerrar o tempo fecha automaticamente a avaliação (nesse caso, faz uma entrega forçada de cada aluno que não entregou por querer, assim todos tem a prova entregue, também marca quem foram os alunos com entrega forçada).
+- verifique nossas travas anti-trapaças: algumas vezes o copiar colar dentro da nossa plataforma esta ativando o controle de trapaças. alem disso quero que ao registrar trapaças de copiar colar, guarde em algum lugar o conteudo que o aluno tinha na área de transferência. no caso de trapaças de mudança de aba, de tela, de fechar tela, extensões de ia e outras que sejam visuais, quero um print da tela do aluno. em todos os casos guardamos uma cópia do estado atual da avaliação do aluno.
+- quero uma tela onde possa visualizar quantos alunos estão fazendo a prova e quantas questões já responderam e quantas faltam.
+- hoje você viu que tivemos um problema critico de consumo. vocêe já havia melhorado o consumo nas aulas normais e sala de aula, verifique se o modo avaliação esta com a melhor forma possivel.
+- quero para o administrador uma tela (deve funcionar em modo web e modo mobile first) que exiba o nome, servidor, status atual do nosso banco, numero de alunos conectados no momento / total, total de leituras, gravações e exclusões em cards com valor atual do dia, e graficos  de linha com o consumo diario (por horas) e graficos dos ultimos 15 dias, deve inclusive exibir o plano atual, limites do plano e outras innformações pertinentes, analise no firebase tudo que pode ser util ao administrador para ser analisado, principalmente dentro de uma avaliação, para não corrermos o risco de passar pelo problema que tivemos hoje. configure inclusive alarmes visuais e sonoros pertinentes.
+```
+
+#### Respostas do `/grill-me`:
+1. **Print de tela em ocorrências visuais:** Híbrido inteligente (snapshot silencioso em Canvas do SQLEditor + overlays de IA fora de `#root`, com opção no modal da prova para solicitar compartilhamento de tela `getDisplayMedia`).
+2. **Reabertura da avaliação:** Recarrega o código da última entrega do aluno para continuar editando e gerar uma nova versão (`v2`), preservando `v1` intacta.
+3. **Origem das métricas do Admin:** Telemetria própria integrada gravada em lotes leves por hora/dia em `system_metrics_daily` (custo < 0,2% no Spark gratuito) + atalhos para o Firebase Console oficial.
+4. **Progresso por questão:** Detecção automática combinada (gabarito SQL ou marcadores `-- Questão N` no enunciado) comparada aos comandos SQL válidos escritos pelo aluno.
+
+#### Diagnósticos Críticos Realizados:
+- **Contas Google SENAI ("Acesso bloqueado"):** Confirmado que não há nenhum bloqueio de domínio/conta no código nem em `firestore.rules`. A mensagem origina-se do popup OAuth do Google (políticas de apps de terceiros do Google Workspace for Education e/ou tela de consentimento em modo Teste no GCP). Adicionada orientação contextual e atalho direto de redefinição de senha no `AuthModal.tsx` mantendo UID, turma e entregas intactos.
+- **Consumo Crítico no Modo Avaliação (Causa Raiz P0):** Localizado loop infinito de leituras em `App.tsx` (`willBeInExam` forçando `getClassScripts` → re-criando `handleLoadPreset` → re-assinando `subscribeToClass` várias vezes por segundo por aluno), além de `isAdmin()` avaliado antes do dono em `firestore.rules`, listeners duplicados em `TeacherPanelView`/`StudentMonitorModal`, listener de chat ativo em prova para alunos e backups temporários poluindo `classIds`.
+
+**Ações Executadas:**
+1. **Regras & Tipos (`types/index.ts`, `firestore.rules` via `firestore-rules-author`):**
+   - Otimizada a ordem das regras de `class_presence`, `student_live_state` e `class_messages` eliminando leituras fantasmas de `isAdmin()`.
+   - Adicionados campos opcionais para política de tempo (`extra_time`/`auto_close`), tempo extra/entrega forçada, reabertura, evidências de alertas e coleção `system_metrics_daily`.
+2. **Anti-Trapaça, Copiar/Colar & Evidências (`examClipboardGuard.ts`, `useExamAntiCheat.ts`, `examScreenshotService.ts`, `EditorWorkspace.tsx`):**
+   - Corrigidos falsos positivos de Ctrl+C/Ctrl+X (multi-cursor, linha vazia, bubble listener para `clipboardData`, normalização NBSP/whitespace, `sessionStorage`, `dragAndDrop: false`, portais).
+   - Captura de `clipboardContent`, `screenshotDataUrl` (`screen_share` / `dom_canvas`) e `examSqlSnapshot` visíveis no `StudentMonitorModal.tsx` e na aba Alertas do `TeacherPanelView.tsx`.
+3. **Ciclo da Avaliação & Progresso ao Vivo (`App.tsx`, `TeacherPanelView.tsx`, `ExamLiveProgressPanel.tsx`, `examProgress.ts`, `scriptService.ts`, `classService.ts`):**
+   - Saída automática do Modo Avaliação ao entregar + botão **`Reabrir Prova`** enquanto a avaliação estiver ativa.
+   - Opção de **Tempo Extra** (com registro de minutos extras) ou **Encerramento Automático** (com entrega forçada ao zerar o tempo).
+   - Painel ao vivo de andamento mostrando alunos fazendo/entregues e questões respondidas vs. faltantes.
+4. **Painel Admin Mobile-First & Alarmes (`firestoreTelemetryService.ts`, `adminAlarmAudio.ts`, `AdminMonitoringView.tsx`, `AdminPanelView.tsx`):**
+   - Infraestrutura do Firestore (`antigravitysqleditor / (default)`, `nam5`, Spark), status online/latência, cards diários, gráficos de linha 24h e 15 dias, capacidade restante e alarmes visuais/sonoros via Web Audio API.
+5. **Testes Automatizados (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionados testes `11.1` a `11.6` cobrindo clipboard guard, cálculo de questões, alarmes, ausência do loop P0/otimização de regras, política de tempo/reabertura/evidências e monitoramento admin.

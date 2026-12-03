@@ -73,10 +73,14 @@ import {
   groupExamAlertsBySession,
   EXAM_ALERT_TYPE_LABELS,
   subscribeToClassLiveStates,
+  reopenExamForStudent,
+  setStudentFrozenState,
 } from '../services/classroomRealtimeService';
 import { StudentMonitorModal } from './StudentMonitorModal';
 import { ExamGradingModal } from './ExamGradingModal';
 import { ExamResultsAnalyticsModal } from './ExamResultsAnalyticsModal';
+import { ExamLiveProgressPanel } from './ExamLiveProgressPanel';
+import { countExpectedExamQuestions } from '../utils/examProgress';
 import { formatStudentDisplayName, compareNamesPtBr } from '../utils/studentNameFormatter';
 import type {
   ClassItem,
@@ -146,9 +150,14 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
     buildDefaultExamSessionLabel()
   );
   const [examDurationMinutesInput, setExamDurationMinutesInput] = useState<number>(60);
+  const [examTimeoutPolicyInput, setExamTimeoutPolicyInput] = useState<'extra_time' | 'auto_close'>('extra_time');
+  const [examRequireScreenCaptureInput, setExamRequireScreenCaptureInput] = useState<boolean>(false);
+  const [examTotalQuestionsInput, setExamTotalQuestionsInput] = useState<number>(0);
   const [examAutoOpenScriptIds, setExamAutoOpenScriptIds] = useState<string[]>([]);
   const [modeChangeError, setModeChangeError] = useState<string | null>(null);
   const [isChangingMode, setIsChangingMode] = useState(false);
+  const [alertLightboxUrl, setAlertLightboxUrl] = useState<string | null>(null);
+  const autoClosedExamSessionRef = useRef<string | null>(null);
 
   // Admissão por E-mail
   const [admitEmail, setAdmitEmail] = useState('');
@@ -409,17 +418,18 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
     setSelectedExamSessionId(null);
     setExpandedExtraSubmissionsByStudent({});
     setEditingSessionId(null);
-    if (selectedClass) {
+    if (selectedClass?.id) {
       loadClassMembers(selectedClass.id);
       loadClassMaterials();
-      loadSubmissions(selectedClass.id);
+      setIsLoadingSubmissions(true);
+      setIsLoadingExamSessions(true);
     } else {
       setMembers([]);
       setMaterials([]);
       setSubmissions([]);
       setExamSessions([]);
     }
-  }, [selectedClass, loadClassMembers, loadClassMaterials, loadSubmissions]);
+  }, [selectedClass?.id, loadClassMembers, loadClassMaterials]);
 
   // Copiar código da turma com feedback
   const handleCopyCode = (code: string) => {
@@ -436,8 +446,9 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
       setExamSessionLabelInput(buildDefaultExamSessionLabel());
       // Pré-seleciona scripts de avaliação visíveis e eventuais exemplos marcados previamente
       const savedSelection = selectedClass?.examAutoOpenScriptIds;
+      let nextIds: string[] = [];
       if (savedSelection && savedSelection.length > 0) {
-        setExamAutoOpenScriptIds(savedSelection);
+        nextIds = savedSelection;
       } else {
         const defaultExamIds = classExamMaterials
           .filter((m) => m.visibleInExam !== false)
@@ -445,8 +456,16 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         const defaultExampleIds = classExampleMaterials
           .filter((m) => Boolean(m.visibleInExam))
           .map((m) => m.id);
-        setExamAutoOpenScriptIds([...defaultExamIds, ...defaultExampleIds]);
+        nextIds = [...defaultExamIds, ...defaultExampleIds];
       }
+      setExamAutoOpenScriptIds(nextIds);
+      const selectedExams = classExamMaterials.filter((m) => nextIds.includes(m.id));
+      const detectedQ = countExpectedExamQuestions(
+        selectedExams.length > 0 ? selectedExams : classExamMaterials
+      );
+      setExamTotalQuestionsInput(detectedQ);
+      setExamTimeoutPolicyInput('extra_time');
+      setExamRequireScreenCaptureInput(false);
       setPendingModeChange({ mode, applyAll });
     } else {
       executeModeChange(mode, applyAll);
@@ -462,6 +481,9 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
             examSessionLabel: examSessionLabelInput,
             examAutoOpenScriptIds,
             examDurationMinutes: examDurationMinutesInput > 0 ? examDurationMinutesInput : null,
+            examTimeoutPolicy: examTimeoutPolicyInput,
+            examRequireScreenCapture: examRequireScreenCaptureInput,
+            examTotalQuestions: examTotalQuestionsInput > 0 ? examTotalQuestionsInput : null,
           }
         : {
             previousExamSessionId: selectedClass.activeExamSessionId || null,
@@ -531,7 +553,6 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
             details: `Avaliação encerrada na turma "${selectedClass.name}" (modo alterado para ${mode.toUpperCase()}).`,
           });
         }
-        loadSubmissions(selectedClass.id);
         showFeedback(
           'success',
           mode === 'exam'
@@ -1725,6 +1746,163 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
     }),
     [user?.uid, userProfile?.displayName, user?.displayName, userProfile?.email, user?.email]
   );
+
+  // Encerramento automático pelo professor quando timeoutPolicy === 'auto_close'
+  useEffect(() => {
+    if (
+      !selectedClass?.id ||
+      selectedClass.classroomMode !== 'exam' ||
+      selectedClass.activeExamTimeoutPolicy !== 'auto_close' ||
+      !selectedClass.activeExamSessionId ||
+      !selectedClass.activeExamStartedAt ||
+      !selectedClass.activeExamDurationMinutes ||
+      selectedClass.activeExamDurationMinutes <= 0 ||
+      !user ||
+      !userProfile
+    ) {
+      return;
+    }
+
+    const sessionId = selectedClass.activeExamSessionId;
+    const deadlineMs =
+      new Date(selectedClass.activeExamStartedAt).getTime() +
+      selectedClass.activeExamDurationMinutes * 60 * 1000;
+
+    const timer = window.setInterval(async () => {
+      // +6 segundos de tolerância para clientes concluírem envio próprio antes da entrega forçada pelo servidor docente
+      if (Date.now() < deadlineMs + 6000) return;
+      if (autoClosedExamSessionRef.current === sessionId) return;
+      autoClosedExamSessionRef.current = sessionId;
+
+      try {
+        const deliveredUids = new Set(
+          submissions
+            .filter(
+              (s) =>
+                s.category === 'exam_submission' &&
+                !s.isTemporary &&
+                s.examSessionId === sessionId
+            )
+            .map((s) => s.authorUid)
+        );
+
+        let forcedCount = 0;
+        const examTitle =
+          selectedClass.activeExamSessionLabel || `Avaliação ${selectedClass.name}`;
+
+        for (const member of approvedMembers) {
+          if (deliveredUids.has(member.studentUid)) continue;
+          const live = liveStates.find((l) => l.studentUid === member.studentUid);
+          if (!live) continue;
+          const combinedFromLive =
+            live.tabs && live.tabs.length > 0
+              ? live.tabs
+                  .map((t) => `-- === ABA: ${t.title} ===\n${t.content || ''}\n`)
+                  .join('\n\n')
+              : live.activeTabContent || '-- (Tempo esgotado sem conteúdo digitado)';
+          const sName = formatStudentDisplayName(member.studentName, member.studentEmail);
+          const created = await createManualExamSubmission({
+            studentUid: member.studentUid,
+            studentName: sName,
+            studentEmail: member.studentEmail,
+            classId: selectedClass.id,
+            examTitle,
+            content: combinedFromLive,
+            examSessionId: sessionId,
+            examSessionLabel: selectedClass.activeExamSessionLabel || null,
+            insertedByName: actorInfo.name,
+            forcedSubmission: true,
+          });
+          forcedCount++;
+          await logExamAuditEvent({
+            classId: selectedClass.id,
+            action: 'SUBMISSION_FORCED_TIMEOUT',
+            actorUid: actorInfo.uid,
+            actorName: actorInfo.name,
+            actorEmail: actorInfo.email,
+            studentUid: member.studentUid,
+            studentName: sName,
+            examSessionId: sessionId,
+            examSessionLabel: selectedClass.activeExamSessionLabel || null,
+            submissionId: created.id,
+            details: `Entrega forçada automaticamente pelo término do tempo para ${sName}.`,
+          });
+        }
+
+        const meta = await updateClassMode(selectedClass.id, 'classroom', userProfile, {
+          previousExamSessionId: sessionId,
+        });
+        setClasses((prev) =>
+          prev.map((c) =>
+            c.id === selectedClass.id ? { ...c, classroomMode: 'classroom', ...meta } : c
+          )
+        );
+        setSelectedClass((curr) =>
+          curr ? { ...curr, classroomMode: 'classroom', ...meta } : null
+        );
+        await logExamAuditEvent({
+          classId: selectedClass.id,
+          action: 'EXAM_AUTO_ENDED',
+          actorUid: actorInfo.uid,
+          actorName: actorInfo.name,
+          actorEmail: actorInfo.email,
+          examSessionId: sessionId,
+          examSessionLabel: selectedClass.activeExamSessionLabel || null,
+          details: `Avaliação encerrada automaticamente ao fim do tempo (${forcedCount} entrega(s) forçada(s)).`,
+        });
+        showFeedback(
+          'success',
+          `Tempo encerrado! Avaliação fechada automaticamente (${forcedCount} entrega(s) forçada(s) salva(s)).`
+        );
+      } catch (err: any) {
+        console.warn('[AutoCloseExam Error]', err);
+      }
+    }, 2000);
+
+    return () => window.clearInterval(timer);
+  }, [
+    selectedClass,
+    approvedMembers,
+    liveStates,
+    submissions,
+    user,
+    userProfile,
+    actorInfo,
+  ]);
+
+  const handleReopenExamForStudent = async (student: {
+    uid: string;
+    name: string;
+    email: string;
+  }) => {
+    if (!selectedClass?.id || !selectedClass.activeExamSessionId || selectedClass.classroomMode !== 'exam') {
+      showFeedback('error', 'Só é possível reabrir quando a avaliação ainda está em andamento.');
+      return;
+    }
+    try {
+      await reopenExamForStudent({
+        classId: selectedClass.id,
+        studentUid: student.uid,
+        examSessionId: selectedClass.activeExamSessionId,
+        teacherUid: actorInfo.uid,
+      });
+      await logExamAuditEvent({
+        classId: selectedClass.id,
+        action: 'EXAM_REOPENED_FOR_STUDENT',
+        actorUid: actorInfo.uid,
+        actorName: actorInfo.name,
+        actorEmail: actorInfo.email,
+        studentUid: student.uid,
+        studentName: student.name,
+        examSessionId: selectedClass.activeExamSessionId,
+        examSessionLabel: selectedClass.activeExamSessionLabel || null,
+        details: `Avaliação "${selectedClass.activeExamSessionLabel || 'Ativa'}" reaberta para o aluno ${student.name}.`,
+      });
+      showFeedback('success', `Avaliação reaberta para ${student.name}!`);
+    } catch (err: any) {
+      showFeedback('error', 'Erro ao reabrir avaliação: ' + (err?.message || 'Erro'));
+    }
+  };
 
   const genericNamedMembersCount = useMemo(() => {
     const memberBad = approvedMembers.filter((m) => {
@@ -3083,6 +3261,37 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                 {/* PAINEL EXPANSÍVEL: PROCESSOS DE AVALIAÇÃO & ENTREGAS */}
                 {activeResourcePanel === 'submissions' && (
                   <div className="pt-3 border-t border-[var(--border-color)] space-y-3 animate-in fade-in duration-150">
+                    {selectedClass.classroomMode === 'exam' && selectedClass.activeExamSessionId && (
+                      <ExamLiveProgressPanel
+                        classId={selectedClass.id}
+                        examSessionId={selectedClass.activeExamSessionId}
+                        examLabel={selectedClass.activeExamSessionLabel || 'Avaliação Ativa'}
+                        startedAt={selectedClass.activeExamStartedAt}
+                        durationMinutes={selectedClass.activeExamDurationMinutes}
+                        timeoutPolicy={selectedClass.activeExamTimeoutPolicy || 'extra_time'}
+                        totalQuestions={
+                          selectedClass.activeExamTotalQuestions ||
+                          countExpectedExamQuestions(classExamMaterials)
+                        }
+                        approvedMembers={approvedMembers}
+                        presences={presenceList}
+                        liveStates={liveStates}
+                        submissions={submissions}
+                        alerts={examAlerts}
+                        onOpenMonitor={(st) => setMonitoringStudent(st)}
+                        onReopenForStudent={handleReopenExamForStudent}
+                        onToggleFreeze={async (sUid, shouldFreeze) => {
+                          await setStudentFrozenState(
+                            selectedClass.id,
+                            sUid,
+                            shouldFreeze,
+                            shouldFreeze
+                              ? 'Editor bloqueado temporariamente pelo professor durante a avaliação.'
+                              : ''
+                          );
+                        }}
+                      />
+                    )}
                     <input
                       ref={backupFileInputRef}
                       type="file"
@@ -3582,6 +3791,22 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                             <span className="px-1.5 py-0.5 rounded bg-purple-500/15 border border-purple-500/30 text-purple-300 text-[10px] font-mono font-bold whitespace-nowrap shrink-0">
                                               v{sub.submissionVersion || 1}
                                             </span>
+                                            {sub.submittedInExtraTime && (
+                                              <span
+                                                className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[9.5px] font-bold whitespace-nowrap shrink-0"
+                                                title="Entregue durante o tempo extra após término do cronômetro"
+                                              >
+                                                Tempo Extra +{sub.extraTimeMinutes || 1}m
+                                              </span>
+                                            )}
+                                            {sub.forcedSubmission && (
+                                              <span
+                                                className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-300 text-[9.5px] font-bold whitespace-nowrap shrink-0"
+                                                title="Entrega capturada automaticamente ao encerrar o tempo"
+                                              >
+                                                Entrega Forçada
+                                              </span>
+                                            )}
                                           </div>
                                         </td>
                                         <td className="px-4 py-3 text-[var(--text-muted)] font-mono text-[11px] whitespace-nowrap">
@@ -4239,6 +4464,45 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                   </span>
                                 </div>
                                 <p className="text-[11px] text-[var(--text-secondary)]">{al.details}</p>
+                                {al.clipboardContent && (
+                                  <div className="mt-1 p-2 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-color)]">
+                                    <span className="text-[9.5px] font-bold uppercase text-amber-300 block">
+                                      Área de Transferência Capturada:
+                                    </span>
+                                    <pre className="font-mono text-[10px] text-[var(--text-primary)] whitespace-pre-wrap break-all max-h-20 overflow-y-auto">
+                                      {al.clipboardContent}
+                                    </pre>
+                                  </div>
+                                )}
+                                {al.screenshotDataUrl && (
+                                  <div className="mt-1 flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => setAlertLightboxUrl(al.screenshotDataUrl || null)}
+                                      className="rounded-lg overflow-hidden border border-purple-500/40 hover:border-purple-400 cursor-pointer shrink-0"
+                                      title="Ampliar print da ocorrência"
+                                    >
+                                      <img
+                                        src={al.screenshotDataUrl}
+                                        alt="Print anti-trapaça"
+                                        className="w-28 h-16 object-cover"
+                                      />
+                                    </button>
+                                    <span className="text-[10px] text-purple-300 font-semibold">
+                                      📸 {al.screenshotSource === 'screen_share' ? 'Print Real da Tela' : 'Snapshot da Aba'} (clique para ampliar)
+                                    </span>
+                                  </div>
+                                )}
+                                {al.examSqlSnapshot && (
+                                  <details className="mt-1 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-color)] p-1.5">
+                                    <summary className="text-[10px] font-semibold text-sky-300 cursor-pointer">
+                                      Ver cópia do código SQL no momento ({al.activeTabTitle || 'Prova'})
+                                    </summary>
+                                    <pre className="mt-1 font-mono text-[10px] text-[var(--text-secondary)] whitespace-pre-wrap max-h-24 overflow-y-auto">
+                                      {al.examSqlSnapshot}
+                                    </pre>
+                                  </details>
+                                )}
                                 <p className="text-[10px] font-mono text-[var(--text-muted)]">
                                   {new Date(al.createdAt).toLocaleString('pt-BR')}
                                 </p>
@@ -4984,6 +5248,64 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                 <span>
                   Pontuação máxima padrão: <strong>100 pontos</strong> (cada questão recebe peso idêntico proporcional a 100 / Nº de questões).
                 </span>
+              </div>
+            </div>
+
+            {/* Política ao Esgotar o Tempo + Total de Questões + Captura Híbrida */}
+            <div className="text-left space-y-2.5 p-3 rounded-2xl bg-[var(--bg-primary)]/70 border border-[var(--border-color)]">
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-bold text-purple-300 block">
+                  Ao terminar o tempo da avaliação:
+                </span>
+                <label className="flex items-start gap-2 text-xs text-[var(--text-primary)] cursor-pointer p-1.5 rounded-lg hover:bg-[var(--bg-hover)]">
+                  <input
+                    type="radio"
+                    name="examTimeoutPolicy"
+                    checked={examTimeoutPolicyInput === 'extra_time'}
+                    onChange={() => setExamTimeoutPolicyInput('extra_time')}
+                    className="mt-0.5 accent-purple-500"
+                  />
+                  <span>
+                    <strong>Continuar em Tempo Extra</strong> — cronômetro passa a contar tempo extra até encerramento manual e marca quem entregou fora do prazo.
+                  </span>
+                </label>
+                <label className="flex items-start gap-2 text-xs text-[var(--text-primary)] cursor-pointer p-1.5 rounded-lg hover:bg-[var(--bg-hover)]">
+                  <input
+                    type="radio"
+                    name="examTimeoutPolicy"
+                    checked={examTimeoutPolicyInput === 'auto_close'}
+                    onChange={() => setExamTimeoutPolicyInput('auto_close')}
+                    className="mt-0.5 accent-rose-500"
+                  />
+                  <span>
+                    <strong>Encerrar Automaticamente</strong> — fecha a prova quando o tempo zera e efetua entrega forçada automática para quem não entregou.
+                  </span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[var(--border-color)]/60 items-center">
+                <div>
+                  <label className="text-[10.5px] font-bold text-[var(--text-secondary)] block mb-1">
+                    Nº de Questões (para painel de progresso):
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={200}
+                    value={examTotalQuestionsInput}
+                    onChange={(e) => setExamTotalQuestionsInput(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-28 px-2.5 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs font-bold text-[var(--text-primary)]"
+                  />
+                </div>
+                <label className="flex items-start gap-2 text-[11px] text-[var(--text-secondary)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={examRequireScreenCaptureInput}
+                    onChange={(e) => setExamRequireScreenCaptureInput(e.target.checked)}
+                    className="mt-0.5 accent-amber-500 rounded"
+                  />
+                  <span>Solicitar captura de tela completa (para print real de outras abas/janelas)</span>
+                </label>
               </div>
             </div>
 
@@ -6368,6 +6690,20 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                           </span>
                         </div>
                         <p className="text-[11px] text-[var(--text-primary)]">{al.details}</p>
+                        {al.clipboardContent && (
+                          <pre className="p-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-color)] font-mono text-[10px] text-amber-200 whitespace-pre-wrap break-all max-h-16 overflow-y-auto">
+                            {al.clipboardContent}
+                          </pre>
+                        )}
+                        {al.screenshotDataUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setAlertLightboxUrl(al.screenshotDataUrl || null)}
+                            className="inline-flex items-center gap-1.5 text-[10px] font-bold text-purple-300 hover:underline cursor-pointer"
+                          >
+                            <span>📸 Abrir Print da Evidência</span>
+                          </button>
+                        )}
                         <p className="text-[10px] font-mono text-[var(--text-muted)]">
                           {new Date(al.createdAt).toLocaleString('pt-BR')}
                         </p>
@@ -6394,6 +6730,29 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
           </div>
         );
       })()}
+      {alertLightboxUrl && (
+        <div
+          className="fixed inset-0 z-[100001] bg-black/90 flex items-center justify-center p-4"
+          onClick={() => setAlertLightboxUrl(null)}
+        >
+          <div className="max-w-5xl w-full space-y-2" onClick={(e) => e.stopPropagation()}>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setAlertLightboxUrl(null)}
+                className="px-3 py-1 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
+              >
+                Fechar Print
+              </button>
+            </div>
+            <img
+              src={alertLightboxUrl}
+              alt="Print ampliado da ocorrência"
+              className="w-full max-h-[82vh] object-contain rounded-2xl border border-white/20"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

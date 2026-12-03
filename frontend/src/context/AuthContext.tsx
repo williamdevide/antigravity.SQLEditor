@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState, useMemo } from '
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '../services/firebase';
+import { trackFirestoreOp } from '../services/firestoreTelemetryService';
 import {
   syncUserProfile,
   getUserProfile,
@@ -139,6 +140,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         unsubProfile = onSnapshot(
           doc(db, 'users', currentUser.uid),
           (snap) => {
+            trackFirestoreOp('read', 1, 'user_profile');
             if (snap.exists()) {
               setUserProfile({
                 uid: snap.id,

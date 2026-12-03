@@ -17,11 +17,19 @@ import {
   formatSolutionTitle,
 } from './scriptsLoader';
 import { withFirestoreTimeout } from './firestoreUtils';
+import { trackFirestoreOp } from './firestoreTelemetryService';
 import { formatStudentDisplayName } from '../utils/studentNameFormatter';
 export { filterPersonalSavedScripts, computeDatabasesFingerprint } from '../utils/classroomHelpers';
 import type { SavedScriptItem, SavedScriptCategory, UserRole, AutoGradeDetails } from '../types';
 
 export const NORMAL_GLOBAL_CLASS_ID = 'normal_global';
+
+let normalGlobalCache: { items: SavedScriptItem[]; cachedAtMs: number } | null = null;
+const NORMAL_GLOBAL_CACHE_TTL_MS = 300_000; // 5 minutos
+
+export function invalidateNormalGlobalCache(): void {
+  normalGlobalCache = null;
+}
 
 /**
  * Normaliza o título de um script para o formato de arquivo kebab-case com extensão .sql.
@@ -115,6 +123,8 @@ export async function saveScript(
       12000,
       'atualizar o script no perfil'
     );
+    trackFirestoreOp('write', 1, 'scripts');
+    invalidateNormalGlobalCache();
     return {
       id: existingId,
       ...payload,
@@ -162,6 +172,8 @@ export async function saveScript(
     12000,
     'salvar o script no perfil'
   );
+  trackFirestoreOp('write', 1, 'scripts');
+  invalidateNormalGlobalCache();
   return {
     id: docRef.id,
     ...docPayload,
@@ -213,6 +225,7 @@ export async function getClassScripts(
       12000,
       'carregar os materiais da turma'
     );
+    trackFirestoreOp('read', Math.max(1, snap.size), 'class_scripts');
     const scripts: SavedScriptItem[] = [];
 
     snap.forEach((d) => {
@@ -277,6 +290,8 @@ export async function updateScript(
  */
 export async function deleteScript(id: string): Promise<void> {
   await deleteDoc(doc(db, 'savedScripts', id));
+  trackFirestoreOp('delete', 1, 'scripts');
+  invalidateNormalGlobalCache();
 }
 
 /**
@@ -320,6 +335,9 @@ export async function submitExam(params: {
   content: string;
   examSessionId?: string | null;
   examSessionLabel?: string | null;
+  submittedInExtraTime?: boolean;
+  extraTimeMinutes?: number;
+  forcedSubmission?: boolean;
 }): Promise<SavedScriptItem> {
   const now = new Date().toISOString();
 
@@ -336,6 +354,7 @@ export async function submitExam(params: {
       10000,
       'consultar versões anteriores da entrega'
     );
+    trackFirestoreOp('read', Math.max(1, snap.size), 'exam_submission');
     const classSubs: SavedScriptItem[] = [];
     snap.forEach((d) => {
       const data = d.data() as Omit<SavedScriptItem, 'id'>;
@@ -362,6 +381,7 @@ export async function submitExam(params: {
         10000,
         'atualizar versão anterior da entrega'
       );
+      trackFirestoreOp('write', pendingBatchUpdates, 'exam_submission');
     }
   } catch (err) {
     console.warn('[submitExam] Falha ao consultar envios anteriores para versionamento:', err);
@@ -372,9 +392,14 @@ export async function submitExam(params: {
   const safeStudentName = formatStudentDisplayName(params.studentName, params.studentEmail).slice(0, 100) || 'Aluno';
   const safeStudentEmail = (params.studentEmail || '').trim().slice(0, 150);
   const safeTitle = `[Entrega] ${params.examTitle} - ${safeStudentName}${versionSuffix}`.slice(0, 250);
-  const safeDescription = `Resolução da avaliação enviada pelo aluno em ${new Date().toLocaleString('pt-BR')} (Envio v${nextVersion})`.slice(0, 500);
+  const originLabel = params.forcedSubmission
+    ? 'Entrega automática forçada ao término do tempo'
+    : params.submittedInExtraTime
+    ? `Resolução enviada no tempo extra (+${Math.max(1, params.extraTimeMinutes || 1)} min)`
+    : 'Resolução da avaliação enviada pelo aluno';
+  const safeDescription = `${originLabel} em ${new Date().toLocaleString('pt-BR')} (Envio v${nextVersion})`.slice(0, 500);
 
-  const payload = {
+  const payload: Record<string, any> = {
     title: safeTitle,
     description: safeDescription,
     content: (params.content || '').slice(0, 1000000),
@@ -389,6 +414,12 @@ export async function submitExam(params: {
     submissionVersion: nextVersion,
     isLatestSubmission: true,
     submittedAt: now,
+    submittedInExtraTime: Boolean(params.submittedInExtraTime),
+    extraTimeMinutes:
+      typeof params.extraTimeMinutes === 'number' && params.extraTimeMinutes > 0
+        ? Math.round(params.extraTimeMinutes)
+        : 0,
+    forcedSubmission: Boolean(params.forcedSubmission),
     createdAt: now,
     updatedAt: now,
   };
@@ -398,9 +429,10 @@ export async function submitExam(params: {
     15000,
     'entregar a avaliação'
   );
+  trackFirestoreOp('write', 1, 'exam_submission');
   return {
     id: docRef.id,
-    ...payload,
+    ...(payload as Omit<SavedScriptItem, 'id'>),
   };
 }
 
@@ -534,13 +566,21 @@ export function getBuiltInNormalMaterials(): SavedScriptItem[] {
  * Busca os materiais públicos do catálogo "Geral (Modo Normal)" no Firestore.
  * Se ainda não houver documentos semeados (ou em fallback offline), retorna os itens embutidos originais.
  */
-export async function getNormalGlobalScripts(): Promise<SavedScriptItem[]> {
+export async function getNormalGlobalScripts(forceRefresh = false): Promise<SavedScriptItem[]> {
+  if (
+    !forceRefresh &&
+    normalGlobalCache &&
+    Date.now() - normalGlobalCache.cachedAtMs < NORMAL_GLOBAL_CACHE_TTL_MS
+  ) {
+    return normalGlobalCache.items;
+  }
   try {
     const q = query(
       collection(db, 'savedScripts'),
       where('classIds', 'array-contains', NORMAL_GLOBAL_CLASS_ID)
     );
     const snap = await getDocs(q);
+    trackFirestoreOp('read', Math.max(1, snap.size), 'normal_global');
     const scripts: SavedScriptItem[] = [];
 
     snap.forEach((d) => {
@@ -549,11 +589,12 @@ export async function getNormalGlobalScripts(): Promise<SavedScriptItem[]> {
       scripts.push({ id: d.id, ...data });
     });
 
-    if (scripts.length === 0) {
-      return getBuiltInNormalMaterials();
-    }
-
-    return scripts.sort((a, b) => a.title.localeCompare(b.title, 'pt-BR'));
+    const sorted =
+      scripts.length === 0
+        ? getBuiltInNormalMaterials()
+        : scripts.sort((a, b) => a.title.localeCompare(b.title, 'pt-BR'));
+    normalGlobalCache = { items: sorted, cachedAtMs: Date.now() };
+    return sorted;
   } catch (err) {
     console.warn('[ScriptService] Usando catálogo embutido do Modo Normal (fallback):', err);
     return getBuiltInNormalMaterials();
@@ -757,6 +798,7 @@ export function subscribeToExamSubmissions(
   return onSnapshot(
     q,
     (snap) => {
+      trackFirestoreOp('read', Math.max(1, snap.docChanges().length || snap.size), 'exam_submissions');
       const submissions: SavedScriptItem[] = [];
       snap.forEach((d) => {
         const data = d.data() as Omit<SavedScriptItem, 'id'>;
@@ -837,6 +879,7 @@ export async function createManualExamSubmission(params: {
   examSessionId?: string | null;
   examSessionLabel?: string | null;
   insertedByName: string;
+  forcedSubmission?: boolean;
 }): Promise<SavedScriptItem> {
   const now = new Date().toISOString();
   let previousSubmissionsCount = 0;
@@ -886,10 +929,14 @@ export async function createManualExamSubmission(params: {
   const versionSuffix = nextVersion > 1 ? ` (Versão ${nextVersion})` : '';
   const safeStudentName = formatStudentDisplayName(params.studentName, params.studentEmail).slice(0, 100);
   const safeStudentEmail = (params.studentEmail || '').trim().slice(0, 150);
-  const safeTitle = `[Entrega Manual] ${params.examTitle} - ${safeStudentName}${versionSuffix}`.slice(0, 250);
-  const safeDescription = `Entrega inserida manualmente pelo docente ${params.insertedByName} em ${new Date().toLocaleString('pt-BR')} (Envio v${nextVersion})`.slice(0, 500);
+  const safeTitle = params.forcedSubmission
+    ? `[Entrega Forçada] ${params.examTitle} - ${safeStudentName}${versionSuffix}`.slice(0, 250)
+    : `[Entrega Manual] ${params.examTitle} - ${safeStudentName}${versionSuffix}`.slice(0, 250);
+  const safeDescription = params.forcedSubmission
+    ? `Entrega capturada automaticamente no encerramento do tempo em ${new Date().toLocaleString('pt-BR')} (Envio v${nextVersion})`.slice(0, 500)
+    : `Entrega inserida manualmente pelo docente ${params.insertedByName} em ${new Date().toLocaleString('pt-BR')} (Envio v${nextVersion})`.slice(0, 500);
 
-  const payload = {
+  const payload: Record<string, any> = {
     title: safeTitle,
     description: safeDescription,
     content: (params.content || '').slice(0, 1000000),
@@ -904,6 +951,7 @@ export async function createManualExamSubmission(params: {
     submissionVersion: nextVersion,
     isLatestSubmission: true,
     submittedAt: now,
+    forcedSubmission: Boolean(params.forcedSubmission),
     createdAt: now,
     updatedAt: now,
   };
@@ -913,8 +961,9 @@ export async function createManualExamSubmission(params: {
     15000,
     'inserir entrega manual'
   );
+  trackFirestoreOp('write', 1, 'exam_submission');
   return {
     id: docRef.id,
-    ...payload,
+    ...(payload as Omit<SavedScriptItem, 'id'>),
   };
 }

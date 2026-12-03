@@ -21,7 +21,7 @@ import type { SolutionItem } from '../services/scriptsLoader';
 import { registerAllMonacoThemes, getMonacoThemeName } from '../services/monacoThemeHelper';
 import { registerEnhancedSqlLanguage } from '../services/mysqlLanguageDefinition';
 import { analyzeSqlDiagnostics } from '../services/sqlSpellchecker';
-import { recordInternalClipboard } from '../services/examClipboardGuard';
+import { recordInternalClipboard, markInternalCopyGesture } from '../services/examClipboardGuard';
 import {
   extractStatementAtCursor,
   detectMissingPreviousSemicolon,
@@ -337,6 +337,12 @@ interface EditorWorkspaceProps {
   classroomName?: string;
   examStartedAt?: string | null;
   examDurationMinutes?: number | null;
+  examSessionId?: string | null;
+  examTimeoutPolicy?: 'extra_time' | 'auto_close' | null;
+  examRequireScreenCapture?: boolean | null;
+  isScreenCaptureActive?: boolean;
+  onRequestScreenCapture?: () => void;
+  onExamTimeExpiredAutoSubmit?: () => void;
   savedScripts?: SavedScriptItem[];
   onSelectSavedScript?: (script: SavedScriptItem) => void;
   classExamples?: SavedScriptItem[];
@@ -396,6 +402,12 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   classroomName,
   examStartedAt,
   examDurationMinutes,
+  examSessionId,
+  examTimeoutPolicy = 'extra_time',
+  examRequireScreenCapture = false,
+  isScreenCaptureActive = false,
+  onRequestScreenCapture,
+  onExamTimeExpiredAutoSubmit,
   savedScripts = [],
   onSelectSavedScript,
   classExamples = [],
@@ -466,40 +478,69 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     setEditorContextMenu(prev => prev.visible ? { ...prev, visible: false } : prev);
   }, []);
 
-  // Cronômetro da Avaliação (Duração estimada visível para os alunos)
+  // Cronômetro da Avaliação (suporta modo Tempo Extra ou Fechamento Automático)
   const [examRemainingSeconds, setExamRemainingSeconds] = useState<number | null>(null);
+  const [examExtraSeconds, setExamExtraSeconds] = useState<number>(0);
+  const autoExpiredSessionTriggeredRef = useRef<string | null>(null);
+  const onExamTimeExpiredRef = useRef(onExamTimeExpiredAutoSubmit);
+
+  useEffect(() => {
+    onExamTimeExpiredRef.current = onExamTimeExpiredAutoSubmit;
+  }, [onExamTimeExpiredAutoSubmit]);
 
   useEffect(() => {
     if (!isExamModeActive || !examStartedAt || !examDurationMinutes || examDurationMinutes <= 0) {
       setExamRemainingSeconds(null);
+      setExamExtraSeconds(0);
       return;
     }
 
-    const calculateRemaining = () => {
+    const updateTimer = () => {
       const startMs = new Date(examStartedAt).getTime();
       const totalSec = examDurationMinutes * 60;
       const elapsedSec = Math.floor((Date.now() - startMs) / 1000);
-      return Math.max(0, totalSec - elapsedSec);
+      const diff = totalSec - elapsedSec;
+      if (diff >= 0) {
+        setExamRemainingSeconds(diff);
+        setExamExtraSeconds(0);
+      } else {
+        setExamRemainingSeconds(0);
+        setExamExtraSeconds(Math.abs(diff));
+        const sessionKey = examSessionId || examStartedAt;
+        if (
+          examTimeoutPolicy === 'auto_close' &&
+          sessionKey &&
+          autoExpiredSessionTriggeredRef.current !== sessionKey
+        ) {
+          autoExpiredSessionTriggeredRef.current = sessionKey;
+          onExamTimeExpiredRef.current?.();
+        }
+      }
     };
 
-    setExamRemainingSeconds(calculateRemaining());
-    const timer = setInterval(() => {
-      setExamRemainingSeconds(calculateRemaining());
-    }, 1000);
-
+    updateTimer();
+    const timer = setInterval(updateTimer, 1000);
     return () => clearInterval(timer);
-  }, [isExamModeActive, examStartedAt, examDurationMinutes]);
+  }, [isExamModeActive, examStartedAt, examDurationMinutes, examSessionId, examTimeoutPolicy]);
 
-  const formattedExamTimer = useMemo(() => {
-    if (examRemainingSeconds === null) return null;
-    const hours = Math.floor(examRemainingSeconds / 3600);
-    const mins = Math.floor((examRemainingSeconds % 3600) / 60);
-    const secs = examRemainingSeconds % 60;
+  const formatTimerDuration = (totalSeconds: number): string => {
+    const safe = Math.max(0, totalSeconds);
+    const hours = Math.floor(safe / 3600);
+    const mins = Math.floor((safe % 3600) / 60);
+    const secs = safe % 60;
     if (hours > 0) {
       return `${hours}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`;
     }
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-  }, [examRemainingSeconds]);
+  };
+
+  const formattedExamTimer = useMemo(() => {
+    if (examRemainingSeconds === null) return null;
+    if (examRemainingSeconds === 0 && examExtraSeconds > 0 && examTimeoutPolicy === 'extra_time') {
+      return `+${formatTimerDuration(examExtraSeconds)}`;
+    }
+    return formatTimerDuration(examRemainingSeconds);
+  }, [examRemainingSeconds, examExtraSeconds, examTimeoutPolicy]);
 
   useEffect(() => {
     const handleGlobalClick = (e: MouseEvent) => {
@@ -1543,26 +1584,81 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       },
     });
 
-    // Ações de recortar/copiar/deletar via atalho permanecem ativas e alimentam o buffer interno da avaliação
+    // Ações de recortar/copiar via atalho suportam multi-cursor e linha inteira (seleção vazia)
+    // registrando sincronamente no buffer interno para impedir falsos positivos no Ctrl+V.
+    const extractMonacoCopyText = (isCut: boolean): string => {
+      const model = editor.getModel();
+      if (!model) return '';
+      const selections = editor.getSelections();
+      const selList = selections && selections.length > 0 ? selections : [];
+      if (selList.length === 0) {
+        const single = editor.getSelection();
+        if (single) selList.push(single);
+      }
+
+      const chunks: string[] = [];
+      for (const sel of selList) {
+        if (!sel.isEmpty()) {
+          chunks.push(model.getValueInRange(sel));
+        } else {
+          // Comportamento padrão VS Code / Monaco: seleção vazia copia/recorta a linha inteira
+          chunks.push(`${model.getLineContent(sel.startLineNumber)}\n`);
+        }
+      }
+      const joined = chunks.join('\n');
+      if (isCut && selList.length > 0) {
+        const edits = selList.map((sel) => {
+          if (!sel.isEmpty()) {
+            return { range: sel, text: '' };
+          }
+          const lineCount = model.getLineCount();
+          if (sel.startLineNumber < lineCount) {
+            return {
+              range: {
+                startLineNumber: sel.startLineNumber,
+                startColumn: 1,
+                endLineNumber: sel.startLineNumber + 1,
+                endColumn: 1,
+              },
+              text: '',
+            };
+          }
+          return {
+            range: {
+              startLineNumber: sel.startLineNumber,
+              startColumn: 1,
+              endLineNumber: sel.startLineNumber,
+              endColumn: model.getLineMaxColumn(sel.startLineNumber),
+            },
+            text: '',
+          };
+        });
+        editor.executeEdits('cut', edits);
+      }
+      return joined;
+    };
+
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyC, () => {
-      const selection = editor.getSelection();
-      if (selection && !selection.isEmpty()) {
-        const text = editor.getModel()?.getValueInRange(selection);
-        if (text) {
-          recordInternalClipboard(text);
-          navigator.clipboard.writeText(text);
+      markInternalCopyGesture();
+      const text = extractMonacoCopyText(false);
+      if (text) {
+        recordInternalClipboard(text);
+        try {
+          editor.trigger('examClipboard', 'editor.action.clipboardCopyAction', null);
+        } catch {}
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(text).catch(() => {});
         }
       }
     });
 
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyX, () => {
-      const selection = editor.getSelection();
-      if (selection && !selection.isEmpty()) {
-        const text = editor.getModel()?.getValueInRange(selection);
-        if (text) {
-          recordInternalClipboard(text);
-          navigator.clipboard.writeText(text);
-          editor.executeEdits('cut', [{ range: selection, text: '' }]);
+      markInternalCopyGesture();
+      const text = extractMonacoCopyText(true);
+      if (text) {
+        recordInternalClipboard(text);
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(text).catch(() => {});
         }
       }
     });
@@ -1806,15 +1902,35 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             {formattedExamTimer && (
               <span
                 className={`flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded font-bold border ${
-                  examRemainingSeconds && examRemainingSeconds < 300
+                  examExtraSeconds > 0 && examTimeoutPolicy === 'extra_time'
+                    ? 'bg-amber-500/25 text-amber-200 border-amber-400/50 animate-pulse'
+                    : examRemainingSeconds !== null && examRemainingSeconds < 300
                     ? 'bg-red-500/20 text-red-300 border-red-500/40 animate-pulse'
                     : 'bg-purple-800/60 text-purple-200 border-purple-400/30'
                 }`}
-                title="Tempo estimado de prova (encerramento é sempre manual pelo professor)"
+                title={
+                  examTimeoutPolicy === 'auto_close'
+                    ? 'Ao zerar, a avaliação será entregue e encerrada automaticamente.'
+                    : 'Ao zerar, continua em tempo extra até o professor encerrar.'
+                }
               >
                 <span className="material-symbols-outlined text-[13px]">timer</span>
-                <span>Tempo restante: {formattedExamTimer}</span>
+                <span>
+                  {examExtraSeconds > 0 && examTimeoutPolicy === 'extra_time'
+                    ? `TEMPO EXTRA: ${formattedExamTimer}`
+                    : `Tempo restante: ${formattedExamTimer}`}
+                </span>
               </span>
+            )}
+            {examRequireScreenCapture && !isScreenCaptureActive && onRequestScreenCapture && (
+              <button
+                type="button"
+                onClick={onRequestScreenCapture}
+                className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-black text-[10.5px] font-bold cursor-pointer flex items-center gap-1 shadow"
+              >
+                <span className="material-symbols-outlined text-[13px]">screen_share</span>
+                <span>Autorizar Captura de Tela</span>
+              </button>
             )}
             <span className="hidden md:inline text-[11px] text-purple-300/80">
               — Abas avulsas bloqueadas. Salve suas respostas e entregue ao professor ao finalizar.
@@ -2143,6 +2259,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             onMount={handleEditorDidMount}
             options={{
               readOnly: isEditorFrozen,
+              dragAndDrop: !isExamModeActive,
               contextmenu: false,
               glyphMargin: true,
               fontSize: currentFontSize,

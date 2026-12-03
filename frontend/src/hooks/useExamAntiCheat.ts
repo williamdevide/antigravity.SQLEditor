@@ -2,12 +2,23 @@ import { useEffect, useRef, type MutableRefObject } from 'react';
 import {
   recordInternalClipboard,
   isAllowedInternalPaste,
+  hasRecentInternalCopyGesture,
 } from '../services/examClipboardGuard';
 import type { ExamAlertType } from '../types';
 
+export interface ExamAlertEvidencePayload {
+  clipboardContent?: string;
+  captureScreenshot?: boolean;
+}
+
 interface UseExamAntiCheatOptions {
   enabled: boolean;
-  onAlert: (type: ExamAlertType, details: string, severityMessage: string) => void;
+  onAlert: (
+    type: ExamAlertType,
+    details: string,
+    severityMessage: string,
+    evidence?: ExamAlertEvidencePayload
+  ) => void;
   suppressExitAlertRef?: MutableRefObject<boolean>;
   onPageExitPersist?: (details: string) => void;
 }
@@ -53,14 +64,25 @@ export function useExamAntiCheat({
       type: ExamAlertType,
       details: string,
       severityMessage: string,
-      cooldownMs = 2500
+      cooldownMs = 2500,
+      evidence?: ExamAlertEvidencePayload
     ) => {
       if (isDisposed) return;
       const now = Date.now();
       const prev = lastAlertTimeRef.current[type] || 0;
       if (now - prev < cooldownMs) return;
       lastAlertTimeRef.current[type] = now;
-      onAlertRef.current(type, details, severityMessage);
+      onAlertRef.current(type, details, severityMessage, evidence);
+    };
+
+    const isInsideSqlEditorApp = (target: EventTarget | null): boolean => {
+      const el = target as HTMLElement | null;
+      return Boolean(
+        el &&
+          (el.closest('#root') ||
+            el.closest('[data-sql-app-portal="true"]') ||
+            el.closest('[data-allow-exam-context="true"]'))
+      );
     };
 
     // 1. Área de transferência: permite copiar/colar ENTRE abas internas do SQLEditor,
@@ -80,9 +102,8 @@ export function useExamAntiCheat({
       return window.getSelection()?.toString() || '';
     };
 
-    const handleClipboardGuard = (e: ClipboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const isInsideApp = Boolean(target && target.closest('#root'));
+    const handleClipboardGuardCapture = (e: ClipboardEvent) => {
+      const isInsideApp = isInsideSqlEditorApp(e.target);
 
       if (e.type === 'copy' || e.type === 'cut') {
         if (isInsideApp) {
@@ -90,7 +111,6 @@ export function useExamAntiCheat({
           if (selectedText) {
             recordInternalClipboard(selectedText);
           }
-          // Permite cópia/recorte entre abas da própria avaliação sem gerar alerta
           return;
         }
         e.preventDefault();
@@ -100,28 +120,57 @@ export function useExamAntiCheat({
 
       if (e.type === 'paste') {
         const pastedText = e.clipboardData?.getData('text/plain') || '';
-        if (isInsideApp && pastedText && isAllowedInternalPaste(pastedText)) {
-          // Colagem originada de uma aba interna da avaliação: permitida
+        if (
+          isInsideApp &&
+          pastedText &&
+          (isAllowedInternalPaste(pastedText) || hasRecentInternalCopyGesture(1500))
+        ) {
+          // Colagem originada de uma aba interna da avaliação: permitida e reforça cache
+          recordInternalClipboard(pastedText);
           return;
         }
         e.preventDefault();
         e.stopPropagation();
+        const previewSnippet = pastedText.trim().slice(0, 80);
         triggerThrottledAlert(
           'copy_paste_attempt',
-          'Tentativa de colar conteúdo externo bloqueada durante a avaliação.',
-          'Colar conteúdo externo de fora do SQLEditor está bloqueado durante o Modo Avaliação! Apenas copiar/colar entre as abas da prova é permitido.'
+          previewSnippet
+            ? `Tentativa de colar conteúdo externo bloqueada (${pastedText.length} caracteres).`
+            : 'Tentativa de colar conteúdo externo bloqueada durante a avaliação.',
+          'Colar conteúdo externo de fora do SQLEditor está bloqueado durante o Modo Avaliação! Apenas copiar/colar entre as abas da prova é permitido.',
+          2500,
+          {
+            clipboardContent: pastedText ? pastedText.slice(0, 4800) : '[Área de transferência vazia ou binária]',
+            captureScreenshot: false,
+          }
         );
       }
     };
 
+    // Captura na fase de bubble o texto real populado pelo Monaco Editor em e.clipboardData
+    const handleClipboardCopyBubble = (e: ClipboardEvent) => {
+      if (!isInsideSqlEditorApp(e.target)) return;
+      const populatedText = e.clipboardData?.getData('text/plain') || '';
+      if (populatedText) {
+        recordInternalClipboard(populatedText);
+      }
+    };
+
     const handleDragOrDropBlock = (e: DragEvent) => {
+      const isInsideApp = isInsideSqlEditorApp(e.target);
       e.preventDefault();
       e.stopPropagation();
-      if (e.type === 'drop') {
+      if (e.type === 'drop' && !isInsideApp) {
+        const droppedText = e.dataTransfer?.getData('text/plain') || '';
         triggerThrottledAlert(
           'copy_paste_attempt',
           'Tentativa de arrastar e soltar texto/arquivo bloqueada durante a avaliação.',
-          'Arrastar e soltar conteúdo externo está bloqueado no Modo Avaliação.'
+          'Arrastar e soltar conteúdo externo está bloqueado no Modo Avaliação.',
+          2500,
+          {
+            clipboardContent: droppedText ? droppedText.slice(0, 4800) : '[Arquivo ou objeto arrastado]',
+            captureScreenshot: true,
+          }
         );
       }
     };
@@ -148,7 +197,9 @@ export function useExamAntiCheat({
         triggerThrottledAlert(
           'devtools_or_resize',
           `Tentativa de abrir ferramentas de inspeção (${e.key}) detectada.`,
-          'A abertura de ferramentas de desenvolvedor/inspeção está bloqueada durante a avaliação.'
+          'A abertura de ferramentas de desenvolvedor/inspeção está bloqueada durante a avaliação.',
+          2500,
+          { captureScreenshot: true }
         );
         return;
       }
@@ -164,7 +215,9 @@ export function useExamAntiCheat({
         triggerThrottledAlert(
           'page_exit_attempt',
           `Atalho de saída/recarregamento ou navegação (${e.key.toUpperCase()}) bloqueado durante a avaliação.`,
-          'Sair da página, recarregar ou digitar outro endereço não é permitido durante a avaliação. Ocorrência registrada.'
+          'Sair da página, recarregar ou digitar outro endereço não é permitido durante a avaliação. Ocorrência registrada.',
+          2500,
+          { captureScreenshot: true }
         );
       }
     };
@@ -179,7 +232,8 @@ export function useExamAntiCheat({
         'page_exit_attempt',
         detail,
         'Tentativa de sair ou fechar a página durante a avaliação detectada e registrada para o professor.',
-        1500
+        1500,
+        { captureScreenshot: true }
       );
       e.preventDefault();
       e.returnValue = '';
@@ -193,7 +247,8 @@ export function useExamAntiCheat({
         'page_exit_attempt',
         detail,
         'Saída da página de avaliação detectada e registrada para o professor.',
-        1500
+        1500,
+        { captureScreenshot: true }
       );
     };
     const handleVisibilityChange = () => {
@@ -205,7 +260,8 @@ export function useExamAntiCheat({
           'tab_switch',
           'Aluno trocou de aba do navegador ou minimizou a janela durante a avaliação.',
           'Você saiu da aba da avaliação! Essa ocorrência foi notificada em tempo real ao professor.',
-          1500
+          1500,
+          { captureScreenshot: true }
         );
       } else {
         hasLostFocus = false;
@@ -258,7 +314,8 @@ export function useExamAntiCheat({
           'window_blur',
           'A janela do navegador perdeu foco (abertura de outro aplicativo ou janela paralela).',
           'Mudança de janela ou aplicativo detectada! Mantenha o foco exclusivo na janela da avaliação.',
-          2500
+          2500,
+          { captureScreenshot: true }
         );
       }, 1200);
     };
@@ -277,7 +334,8 @@ export function useExamAntiCheat({
         'extension_detected',
         reason,
         'Uma extensão ou painel flutuante externo (ex.: assistente de IA) foi detectado nesta aba e bloqueado. O professor foi alertado.',
-        5000
+        5000,
+        { captureScreenshot: true }
       );
     };
 
@@ -300,7 +358,8 @@ export function useExamAntiCheat({
           'extension_detected',
           `Redução brusca da área útil da aba (${widthDrop}px) compatível com abertura de Painel Lateral de IA ou inspeção dockada.`,
           'Painel lateral do navegador detectado durante a avaliação! Feche qualquer barra lateral/extensão e mantenha apenas a janela da prova.',
-          5000
+          5000,
+          { captureScreenshot: true }
         );
       }
     };
@@ -340,9 +399,11 @@ export function useExamAntiCheat({
 
     observer.observe(document.documentElement, { childList: true, subtree: true });
 
-    document.addEventListener('copy', handleClipboardGuard, true);
-    document.addEventListener('paste', handleClipboardGuard, true);
-    document.addEventListener('cut', handleClipboardGuard, true);
+    document.addEventListener('copy', handleClipboardGuardCapture, true);
+    document.addEventListener('paste', handleClipboardGuardCapture, true);
+    document.addEventListener('cut', handleClipboardGuardCapture, true);
+    document.addEventListener('copy', handleClipboardCopyBubble, false);
+    document.addEventListener('cut', handleClipboardCopyBubble, false);
     document.addEventListener('dragstart', handleDragOrDropBlock, true);
     document.addEventListener('drop', handleDragOrDropBlock, true);
     document.addEventListener('contextmenu', handleContextMenuBlock, true);
@@ -358,9 +419,11 @@ export function useExamAntiCheat({
       isDisposed = true;
       clearBlurTimer();
       observer.disconnect();
-      document.removeEventListener('copy', handleClipboardGuard, true);
-      document.removeEventListener('paste', handleClipboardGuard, true);
-      document.removeEventListener('cut', handleClipboardGuard, true);
+      document.removeEventListener('copy', handleClipboardGuardCapture, true);
+      document.removeEventListener('paste', handleClipboardGuardCapture, true);
+      document.removeEventListener('cut', handleClipboardGuardCapture, true);
+      document.removeEventListener('copy', handleClipboardCopyBubble, false);
+      document.removeEventListener('cut', handleClipboardCopyBubble, false);
       document.removeEventListener('dragstart', handleDragOrDropBlock, true);
       document.removeEventListener('drop', handleDragOrDropBlock, true);
       document.removeEventListener('contextmenu', handleContextMenuBlock, true);
