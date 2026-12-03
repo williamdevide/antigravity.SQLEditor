@@ -1073,6 +1073,18 @@ await runTest('13.3 Tabela de alunos organiza ações em linha única uniforme (
   assert.ok(!membersSection.includes('py-0.2'), 'Não deve haver classe inválida py-0.2 na tabela de alunos');
 });
 
+await runTest('13.4 ExamResultsAnalyticsModal impede quebra de linha em Nota Total, Situação, Ação e PDF', async () => {
+  const analyticsModalSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/ExamResultsAnalyticsModal.tsx'),
+    'utf8'
+  );
+  assert.ok(analyticsModalSrc.includes('whitespace-nowrap min-w-[108px]'));
+  assert.ok(analyticsModalSrc.includes('inline-flex items-center justify-center whitespace-nowrap shrink-0 tabular-nums'));
+  assert.ok(analyticsModalSrc.includes('<th className="px-3 py-3 text-center whitespace-nowrap">Situação</th>'));
+  assert.ok(analyticsModalSrc.includes('<th className="px-3 py-3 text-right whitespace-nowrap">Ação</th>'));
+  assert.ok(analyticsModalSrc.includes('text-align:center;white-space:nowrap;'));
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

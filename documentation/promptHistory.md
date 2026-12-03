@@ -4669,45 +4669,35 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
 
 ---
 
-### Prompt 60
-```text
-/agente-orquestrador /grill-me /goal no modo avaliação quero duas ultimas coisas:
-- o professor pode alterar o tempo limite ou comportamento de final de prazo de uma avaliação em andamento sem afetar as outras coisas da avaliação
-- os alunos devem ter um meio de salvar e até exportar o que estiverem fazendo caso a entrega online falhe. seria legal gerar um arquivo .sql com o nome da turma, da avaliação e do aluno e inserir alguma informação no inicio do arquivo (de preferencia criptografada que diga de quem é o arquivo, para garantir que um não entregou o arquivo para outro)
-```
+### Prompt 62
+> `/grill-me /goal essa disposição dos botoões esta horrivel, alem de que existem botões com formatos diferentes. melhore muito`
 
-#### Resposta do `/grill-me`:
-- **Formato do selo criptográfico:** Arquivo `.sql` legível/executável com selo criptografado (**AES-GCM + hash SHA-256** do conteúdo SQL) no cabeçalho comentário; ao carregar no **"Inserir Entrega Manual"**, o painel descriptografa automaticamente, exibe o dono real e alerta em caso de troca de aluno ou adulteração de código.
+**Decisões `/grill-me` aprovadas:**
+- **Disposição (A1):** 1 única linha horizontal limpa (`flex-nowrap`), agrupando `Nome + E-mail` na 1ª coluna (`Aluno`) e `Matrícula / Entrada` na 2ª coluna compacta para liberar largura útil na coluna `Ações`.
+- **Formato e Escopo (A1):** Todos os 5 botões (`Em correção`, `Corrigidas`, `Ver Tela`, `Ocorrências`, `Remover`) padronizados com `h-8`, `rounded-lg`, ícone + texto, `leading-none` e `whitespace-nowrap`, divisor vertical entre Avaliações e Sala/Gestão, e padronização dos botões `Aprovar Matrícula` e `Recusar` na aba de Solicitações Pendentes (`h-8` + ícones).
 
-**Ações Executadas:**
-1. **Ajuste de Tempo/Prazo em Tempo Real (`classService.ts`, `App.tsx`, `EditorWorkspace.tsx`, `ExamLiveProgressPanel.tsx`, `TeacherPanelView.tsx`):**
-   - Criada `updateActiveExamRuntimeSettings` alterando apenas `activeExamDurationMinutes` e `activeExamTimeoutPolicy` sem reiniciar sessão nem tocar nos scripts/abas.
-   - Removido `classData.updatedAt` de `snapshotKey` em `App.tsx` para atualização instantânea do cronômetro nos alunos sem refetch.
-   - Adicionado modal **`Ajustar Tempo / Prazo`** no painel do professor com atalhos `+10 min`, `+15 min`, `+30 min` e troca entre **Tempo Extra** e **Encerrar Automaticamente**.
-2. **Backup Autenticado `.sql` do Aluno & Verificação Docente (`examBackupSeal.ts`, `App.tsx`, `EditorWorkspace.tsx`, `TeacherPanelView.tsx`):**
-   - Criado `sealExamSqlBackup` + `verifyExamSqlBackup` (Web Crypto `AES-GCM` + `SHA-256`) gerando arquivo `<turma>_<avaliacao>_<aluno>.sql`.
-   - Botão **`Salvar / Exportar Backup (.sql)`** no banner de Modo Avaliação e uso automático do selo no fallback `ENTREGA_CONTINGENCIA_*`.
-   - Verificação automática de autoria e integridade dentro do modal **"Inserir Entrega Manual"**, com atalho para selecionar o verdadeiro dono do arquivo.
-3. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
-   - Adicionados testes `12.1` e `12.2` cobrindo selo AES-GCM, detecção de adulteração/troca e ajuste ao vivo de tempo/prazo.
+**Resumo Técnico da Implementação:**
+1. **Tabela de Alunos Matriculados & Aba Pendentes (`frontend/src/components/TeacherPanelView.tsx`):**
+   - Cabeçalho reestruturado para 3 colunas (`Aluno`, `Matrícula / Entrada`, `Ações`), movendo o e-mail para baixo do nome do aluno com `truncate` e a data de entrada para baixo da matrícula.
+   - Padronização visual via `studentRowBtnBase` (`h-8`, `px-2.5`, `rounded-lg`, `inline-flex items-center justify-center gap-1.5 leading-none whitespace-nowrap shrink-0`) e `studentRowBadgeBase` (`h-4 min-w-[16px] rounded-full`).
+   - Inclusão de divisor vertical sutil entre `[Em correção, Corrigidas]` e `[Ver Tela, Ocorrências, Remover]`, ícone `person_remove` em `Remover`, correção de `py-0.2` para `py-0.5` nos badges de status e padronização `h-8` + ícone `close` em `Recusar` na aba de Pendentes.
+2. **Testes (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionado teste `13.3` validando estrutura de colunas, classes uniformes `h-8`, `flex-nowrap`, ícones `person_remove`/`close` e ausência de `py-0.2`.
 
 ---
 
-### Prompt 61
-> `/agente-orquestrador /grill-me /goal na tela das informações do firebase quero algum tipo de estimativa de consumo e de custos, inclusive para horarios de pico de consumo. talvez um simulador de consumos e estimativas (deve dar valores proximos do real)`
+### Prompt 63
+> `na tela de resultados graficos a nota total esta quebrando`
 
-**Decisão `/grill-me` aprovada:** Modo híbrido completo (**A1**) unindo projeção automática sobre os dados reais coletados (`todayMetrics` + `last15Days`) e simulador interativo calibrado com presets SENAI, análise de horário de pico simultâneo e comparativo financeiro Spark vs Blaze (USD e R$).
-
-**Resumo Técnico da Implementação:**
-1. **Motor Puro de Cálculo & Simulação (`frontend/src/utils/firebaseCostSimulator.ts`):**
-   - Tabela oficial Cloud Firestore Standard (`nam5` US Multi-Region): US$ 0,06 / 100k leituras, US$ 0,18 / 100k gravações, US$ 0,02 / 100k exclusões e US$ 0,18 / GiB-mês (cotas gratuitas Spark: 50k/20k/20k e 1 GiB).
-   - Taxas reais calibradas para o consumo pós-otimização do SQLEditor (presença 180s, mirror 60s, boot e alertas/prints).
-   - `estimateRealUsageProjection`: identifica hora de pico do dia atual (`reads/h`, `writes/h`, `leit/min`), média dos últimos 15 dias, dia de maior pico e projeção mensal em USD e R$.
-   - `simulateFirebaseScenario` + 4 presets SENAI (`normal_day`, `single_exam`, `exam_week`, `peak_simultaneous`) calculando dia de pico vs cota Spark, horário de pico simultâneo e custo mensal Spark vs Blaze com recomendação automática de plano.
-2. **Interface Interativa Mobile-First (`frontend/src/components/AdminFirebaseCostSimulator.tsx`) & Integração (`AdminMonitoringView.tsx`):**
-   - Cards de estimativa real automática, seletor de presets + sliders interativos, cotação editável USD→BRL, barras de cota Spark, card de horário de pico simultâneo e comparativo Spark vs Blaze com metodologia transparente expansível.
+**Diagnóstico & Ações Executadas:**
+1. **Identificação de Versão em Execução:**
+   - O print enviado exibia uma build anterior ao commit `6a8948b` (identificável pela nota `66.2` ainda verde e ausência do filtro `Reprovados < 50`), pois os commits mais recentes ainda estão apenas na branch `main` local aguardando `git push origin main` e redeploy.
+2. **Blindagem Completa na Tabela & PDF (`frontend/src/components/ExamResultsAnalyticsModal.tsx`):**
+   - Adicionadas `whitespace-nowrap min-w-[108px]` no cabeçalho e célula de **Nota Total**, além de `inline-flex items-center justify-center whitespace-nowrap shrink-0 tabular-nums` no badge da nota e em **Em correção**.
+   - Adicionadas `whitespace-nowrap` e `shrink-0` nas colunas/badges de **Situação** (`Não entregou`, `Em correção`, `Publicada`, `Rascunho`) e no botão **Ação** (`Editar Correção` / `Corrigir`).
+   - Aplicado `white-space:nowrap;` na célula de Nota Total e Status do HTML gerado para impressão/PDF.
 3. **Testes (`frontend/scripts/runQualityTests.mjs`):**
-   - Adicionados testes `13.1` e `13.2` validando cálculos Blaze `nam5`, detecção de pico horário real, presets do simulador e integração na tela de monitoramento.
+   - Adicionado teste `13.4` validando a blindagem contra quebra de linha em `Nota Total`, `Situação`, `Ação` e PDF.
 
 ---
 
@@ -4725,3 +4715,18 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Inclusão de divisor vertical sutil entre `[Em correção, Corrigidas]` e `[Ver Tela, Ocorrências, Remover]`, ícone `person_remove` em `Remover`, correção de `py-0.2` para `py-0.5` nos badges de status e padronização `h-8` + ícone `close` em `Recusar` na aba de Pendentes.
 2. **Testes (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionado teste `13.3` validando estrutura de colunas, classes uniformes `h-8`, `flex-nowrap`, ícones `person_remove`/`close` e ausência de `py-0.2`.
+
+---
+
+### Prompt 63
+> `na tela de resultados graficos a nota total esta quebrando`
+
+**Diagnóstico & Ações Executadas:**
+1. **Identificação de Versão em Execução:**
+   - O print enviado exibia uma build anterior ao commit `6a8948b` (identificável pela nota `66.2` ainda verde e ausência do filtro `Reprovados < 50`), pois os commits mais recentes ainda estão apenas na branch `main` local aguardando `git push origin main` e redeploy.
+2. **Blindagem Completa na Tabela & PDF (`frontend/src/components/ExamResultsAnalyticsModal.tsx`):**
+   - Adicionadas `whitespace-nowrap min-w-[108px]` no cabeçalho e célula de **Nota Total**, além de `inline-flex items-center justify-center whitespace-nowrap shrink-0 tabular-nums` no badge da nota e em **Em correção**.
+   - Adicionadas `whitespace-nowrap` e `shrink-0` nas colunas/badges de **Situação** (`Não entregou`, `Em correção`, `Publicada`, `Rascunho`) e no botão **Ação** (`Editar Correção` / `Corrigir`).
+   - Aplicado `white-space:nowrap;` na célula de Nota Total e Status do HTML gerado para impressão/PDF.
+3. **Testes (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionado teste `13.4` validando a blindagem contra quebra de linha em `Nota Total`, `Situação`, `Ação` e PDF.

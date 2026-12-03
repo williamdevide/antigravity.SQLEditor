@@ -151,9 +151,9 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
           <tr>
             <td style="text-align:center;color:#64748b;">${idx + 1}</td>
             <td><strong>${escapeHtml(r.studentName)}</strong><br/><small style="color:#64748b;">${escapeHtml(r.studentEmail)}</small></td>
-            <td style="text-align:center;">${totalHtml}</td>
+            <td style="text-align:center;white-space:nowrap;">${totalHtml}</td>
             ${qCells}
-            <td style="text-align:center;">${statusLabel}</td>
+            <td style="text-align:center;white-space:nowrap;">${statusLabel}</td>
           </tr>
         `;
       })
@@ -483,7 +483,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                     <tr>
                       <th className="px-3 py-3 text-center">#</th>
                       <th className="px-4 py-3">Aluno</th>
-                      <th className="px-3 py-3 text-center">Nota Total</th>
+                      <th className="px-3 py-3 text-center whitespace-nowrap min-w-[108px]">Nota Total</th>
                       {analytics.questionHeaders.map((qh) => (
                         <th key={qh.label} className="px-3 py-3 text-center whitespace-nowrap">
                           {qh.label}
@@ -492,8 +492,8 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                           </span>
                         </th>
                       ))}
-                      <th className="px-3 py-3 text-center">Situação</th>
-                      <th className="px-3 py-3 text-right">Ação</th>
+                      <th className="px-3 py-3 text-center whitespace-nowrap">Situação</th>
+                      <th className="px-3 py-3 text-right whitespace-nowrap">Ação</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-color)]">
@@ -520,16 +520,16 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                           {row.studentEmail}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                      <td className="px-3 py-2.5 text-center whitespace-nowrap min-w-[108px]">
                         {!row.delivered ? (
                           <span className="text-[11px] text-[var(--text-muted)]">—</span>
                         ) : !row.graded || row.totalScore === null ? (
-                          <span className="inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/35 text-[10.5px] font-bold">
+                          <span className="inline-flex items-center justify-center whitespace-nowrap shrink-0 px-2.5 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/35 text-[10.5px] font-bold">
                             Em correção
                           </span>
                         ) : (
                           <span
-                            className={`inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-lg text-[11px] font-black border ${getGradeBadgeClasses(
+                            className={`inline-flex items-center justify-center whitespace-nowrap shrink-0 tabular-nums px-2.5 py-0.5 rounded-lg text-[11px] font-black border ${getGradeBadgeClasses(
                               row.totalScore
                             )}`}
                           >
@@ -556,36 +556,36 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                           )}
                         </td>
                       ))}
-                      <td className="px-3 py-2.5 text-center">
+                      <td className="px-3 py-2.5 text-center whitespace-nowrap">
                         {!row.delivered ? (
-                          <span className="px-2 py-0.5 rounded-full bg-zinc-500/15 text-[var(--text-muted)] text-[10px] font-bold">
+                          <span className="inline-flex items-center justify-center whitespace-nowrap shrink-0 px-2.5 py-0.5 rounded-full bg-zinc-500/15 text-[var(--text-muted)] text-[10px] font-bold">
                             Não entregou
                           </span>
                         ) : !row.graded ? (
-                          <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 text-[10px] font-bold">
+                          <span className="inline-flex items-center justify-center whitespace-nowrap shrink-0 px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 text-[10px] font-bold">
                             Em correção
                           </span>
                         ) : row.gradePublished ? (
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[10px] font-bold">
+                          <span className="inline-flex items-center justify-center whitespace-nowrap shrink-0 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[10px] font-bold">
                             Publicada
                           </span>
                         ) : (
-                          <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 text-[10px] font-bold">
+                          <span className="inline-flex items-center justify-center whitespace-nowrap shrink-0 px-2.5 py-0.5 rounded-full bg-sky-500/15 text-sky-300 text-[10px] font-bold">
                             Rascunho
                           </span>
                         )}
                       </td>
-                      <td className="px-3 py-2.5 text-right">
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
                         {row.submission ? (
                           <button
                             type="button"
                             onClick={() => onOpenSubmission(row.submission!)}
-                            className="px-2.5 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600 text-purple-300 hover:text-white border border-purple-500/30 text-[11px] font-bold cursor-pointer transition-colors"
+                            className="inline-flex items-center justify-center whitespace-nowrap shrink-0 h-7 px-2.5 rounded-lg bg-purple-600/20 hover:bg-purple-600 text-purple-300 hover:text-white border border-purple-500/30 text-[11px] font-bold cursor-pointer transition-colors"
                           >
                             {row.graded ? 'Editar Correção' : 'Corrigir'}
                           </button>
                         ) : (
-                          <span className="text-[10px] text-[var(--text-muted)]">Sem arquivo</span>
+                          <span className="text-[10px] text-[var(--text-muted)] whitespace-nowrap">Sem arquivo</span>
                         )}
                       </td>
                     </tr>
