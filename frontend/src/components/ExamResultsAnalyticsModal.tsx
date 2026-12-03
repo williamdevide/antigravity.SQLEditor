@@ -477,9 +477,9 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                 )}
               </div>
 
-              <div className="overflow-x-auto rounded-2xl border border-[var(--border-color)]">
+              <div className="overflow-x-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)]">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-[var(--bg-primary)] text-[var(--text-secondary)] uppercase text-[10px] font-bold border-b border-[var(--border-color)]">
+                  <thead className="bg-[var(--bg-primary)] text-[var(--text-primary)] uppercase text-[10px] font-bold border-b border-[var(--border-color)]">
                     <tr>
                       <th className="px-3 py-3 text-center">#</th>
                       <th className="px-4 py-3">Aluno</th>
@@ -508,7 +508,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                       </tr>
                     ) : (
                       displayedTableRows.map((row, idx) => (
-                    <tr key={row.studentUid} className="hover:bg-[var(--bg-hover)] transition-colors">
+                    <tr key={row.studentUid} className="even:bg-[var(--bg-primary)]/45 hover:bg-[var(--bg-hover)] transition-colors">
                       <td className="px-3 py-2.5 text-center font-mono text-[var(--text-muted)]">
                         {idx + 1}
                       </td>
@@ -543,12 +543,12 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                             <span className="text-[var(--text-muted)]">—</span>
                           ) : (
                             <span
-                              className={`font-bold ${
+                              className={`inline-flex items-center justify-center min-w-[44px] px-1.5 py-0.5 rounded-md font-mono font-bold tabular-nums border ${
                                 qs.status === 'correct'
-                                  ? 'text-emerald-400'
+                                  ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
                                   : qs.status === 'partial'
-                                  ? 'text-amber-300'
-                                  : 'text-rose-400'
+                                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                                  : 'bg-rose-500/15 text-rose-400 border-rose-500/30'
                               }`}
                             >
                               {qs.earned.toFixed(1)}

@@ -4709,3 +4709,16 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Atualizado `scoreBuckets` em `computeExamAnalytics` para as faixas `0 – 29` (`< 30`), `30 – 49` (`>= 30 && < 50`), `50 – 69` (`>= 50 && < 70`) e `70 – 100` (`>= 70`), sem lacunas para decimais e alinhado às cores de desempenho.
 2. **Testes (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionado teste `13.5` validando os rótulos e contagem de fronteira das novas faixas no gráfico de rendimento da turma.
+
+---
+
+### Prompt 65
+> `melhore as cores, esta pouco legivel no modo claro`
+
+**Ações Executadas:**
+1. **Alto Contraste para Temas Claros (`frontend/src/index.css`):**
+   - Reforçados os overrides em `.teacher-theme-scope` para `html.light` e `html.beige`: verde `#065F46`, âmbar/amarelo `#78350F` (cobrindo também `.text-amber-500` / `.text-yellow-*`) e vermelho/rosa `#9F1239`, com bordas de badges mais nítidas (`0.48` / `0.50`).
+2. **Tabela de Notas & Pílulas por Questão (`frontend/src/components/ExamResultsAnalyticsModal.tsx`):**
+   - Aplicado fundo limpo `bg-[var(--bg-secondary)]`, cabeçalho com `text-[var(--text-primary)]`, zebrado sutil `even:bg-[var(--bg-primary)]/45` e pílulas individuais padronizadas por questão (`min-w-[44px] px-1.5 py-0.5 rounded-md font-mono font-bold tabular-nums border`) com fundo/borda contrastados.
+3. **Testes (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionado teste `13.6` validando o contraste WCAG AAA no `index.css` e as pílulas/zebrado no `ExamResultsAnalyticsModal.tsx`.

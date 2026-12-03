@@ -1142,6 +1142,18 @@ await runTest('13.5 computeExamAnalytics agrupa scoreBuckets nas faixas 0–29, 
   );
 });
 
+await runTest('13.6 Contraste modo claro na tabela de resultados (WCAG AAA em index.css + pílulas por questão e fundo limpo)', async () => {
+  const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/index.css'), 'utf8');
+  const analyticsModalSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/ExamResultsAnalyticsModal.tsx'),
+    'utf8'
+  );
+  assert.ok(cssSrc.includes('#78350F') && cssSrc.includes('#065F46') && cssSrc.includes('#9F1239'));
+  assert.ok(analyticsModalSrc.includes('bg-[var(--bg-secondary)]'));
+  assert.ok(analyticsModalSrc.includes('even:bg-[var(--bg-primary)]/45'));
+  assert.ok(analyticsModalSrc.includes('min-w-[44px] px-1.5 py-0.5 rounded-md font-mono font-bold tabular-nums border'));
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

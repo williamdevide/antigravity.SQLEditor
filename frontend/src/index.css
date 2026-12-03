@@ -514,14 +514,14 @@ html.beige .teacher-theme-scope :is(.text-purple-200, .text-purple-300, .text-pu
   color: #6B21A8 !important;
 }
 
-html.light .teacher-theme-scope :is(.text-emerald-200, .text-emerald-300, .text-emerald-400),
-html.beige .teacher-theme-scope :is(.text-emerald-200, .text-emerald-300, .text-emerald-400) {
+html.light .teacher-theme-scope :is(.text-emerald-200, .text-emerald-300, .text-emerald-400, .text-emerald-500),
+html.beige .teacher-theme-scope :is(.text-emerald-200, .text-emerald-300, .text-emerald-400, .text-emerald-500) {
   color: #065F46 !important;
 }
 
-html.light .teacher-theme-scope :is(.text-amber-200, .text-amber-300, .text-amber-400),
-html.beige .teacher-theme-scope :is(.text-amber-200, .text-amber-300, .text-amber-400) {
-  color: #92400E !important;
+html.light .teacher-theme-scope :is(.text-amber-200, .text-amber-300, .text-amber-400, .text-amber-500, .text-yellow-300, .text-yellow-400),
+html.beige .teacher-theme-scope :is(.text-amber-200, .text-amber-300, .text-amber-400, .text-amber-500, .text-yellow-300, .text-yellow-400) {
+  color: #78350F !important;
 }
 
 html.light .teacher-theme-scope :is(.text-sky-200, .text-sky-300, .text-sky-400, .text-cyan-300, .text-cyan-400, [class*="text-[#29B6F6]"]),
@@ -529,8 +529,8 @@ html.beige .teacher-theme-scope :is(.text-sky-200, .text-sky-300, .text-sky-400,
   color: #075985 !important;
 }
 
-html.light .teacher-theme-scope :is(.text-rose-200, .text-rose-300, .text-rose-400, .text-red-400, .text-red-500),
-html.beige .teacher-theme-scope :is(.text-rose-200, .text-rose-300, .text-rose-400, .text-red-400, .text-red-500) {
+html.light .teacher-theme-scope :is(.text-rose-200, .text-rose-300, .text-rose-400, .text-rose-500, .text-red-400, .text-red-500),
+html.beige .teacher-theme-scope :is(.text-rose-200, .text-rose-300, .text-rose-400, .text-rose-500, .text-red-400, .text-red-500) {
   color: #9F1239 !important;
 }
 
@@ -556,20 +556,20 @@ html.beige .teacher-theme-scope :is([class*="bg-purple-950"], [class*="bg-purple
 
 html.light .teacher-theme-scope :is([class*="bg-emerald-950"], [class*="bg-emerald-500/1"], [class*="bg-emerald-500/2"], [class*="bg-emerald-600/1"], [class*="bg-emerald-600/2"]) {
   background-color: #D1FAE5 !important;
-  border-color: rgba(6, 95, 70, 0.38) !important;
+  border-color: rgba(6, 95, 70, 0.48) !important;
 }
 html.beige .teacher-theme-scope :is([class*="bg-emerald-950"], [class*="bg-emerald-500/1"], [class*="bg-emerald-500/2"], [class*="bg-emerald-600/1"], [class*="bg-emerald-600/2"]) {
   background-color: #D7F0E3 !important;
-  border-color: rgba(6, 95, 70, 0.42) !important;
+  border-color: rgba(6, 95, 70, 0.50) !important;
 }
 
 html.light .teacher-theme-scope :is([class*="bg-amber-950"], [class*="bg-amber-500/1"], [class*="bg-amber-500/2"]) {
   background-color: #FEF3C7 !important;
-  border-color: rgba(146, 64, 14, 0.42) !important;
+  border-color: rgba(120, 53, 15, 0.48) !important;
 }
 html.beige .teacher-theme-scope :is([class*="bg-amber-950"], [class*="bg-amber-500/1"], [class*="bg-amber-500/2"]) {
   background-color: #FCE9C5 !important;
-  border-color: rgba(146, 64, 14, 0.45) !important;
+  border-color: rgba(120, 53, 15, 0.50) !important;
 }
 
 html.light .teacher-theme-scope :is([class*="bg-sky-500/1"], [class*="bg-sky-500/2"], [class*="bg-cyan-500/1"], [class*="bg-cyan-500/2"], [class*="bg-[#0288D1]/1"], [class*="bg-[#0288D1]/2"]) {
@@ -583,11 +583,11 @@ html.beige .teacher-theme-scope :is([class*="bg-sky-500/1"], [class*="bg-sky-500
 
 html.light .teacher-theme-scope :is([class*="bg-rose-950"], [class*="bg-rose-500/1"], [class*="bg-rose-500/2"], [class*="bg-rose-600/1"], [class*="bg-rose-600/2"], [class*="bg-red-500/1"], [class*="bg-red-500/2"]) {
   background-color: #FFE4E6 !important;
-  border-color: rgba(159, 18, 57, 0.38) !important;
+  border-color: rgba(159, 18, 57, 0.48) !important;
 }
 html.beige .teacher-theme-scope :is([class*="bg-rose-950"], [class*="bg-rose-500/1"], [class*="bg-rose-500/2"], [class*="bg-rose-600/1"], [class*="bg-rose-600/2"], [class*="bg-red-500/1"], [class*="bg-red-500/2"]) {
   background-color: #FBE0E2 !important;
-  border-color: rgba(159, 18, 57, 0.42) !important;
+  border-color: rgba(159, 18, 57, 0.50) !important;
 }
 
 html.light .teacher-theme-scope :is([class*="bg-zinc-500/1"], [class*="bg-zinc-500/2"]) {
