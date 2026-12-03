@@ -4741,3 +4741,24 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Mantido o botão `Corrigir Todas` / `Corrigir Todas Novamente` visível após correção completa, com confirmação de recorreção em lote escolhendo nível de rigor e escopo (`pending_only`, `regrade_keep_individual`, `regrade_all`) e exibição do shape `Critério: ...` no card e cabeçalho.
 3. **Testes (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionados testes `14.1` e `14.2` cobrindo calibração dos 3 níveis, proteção a correções individuais, resumo de critério e UI.
+
+---
+
+### Prompt 67
+> `/agente-orquestrador /grill-me /goal nosso monitoramento do firebase esta incorreto e visualmente horrivel. para ter idéia o plano atual desse banco não é esse, as leituras não batem com as apresentadas no site do firebase, e as cores e tamanhos das informações estão pessimas. nos graficos não consigo ler facilmente os valores lidos. melhore completamente.`
+
+**Decisões `/grill-me` aprovadas:**
+- **Fonte Oficial de Dados (A1):** Publicar Firebase Cloud Function Gen 2 (`getOfficialFirebaseMetrics`) no projeto Blaze `antigravitysqleditor`, autenticando o admin por ID Token e consultando ao vivo a **Google Cloud Monitoring API v3** (`read_count`, `write_count`, `delete_count`, `snapshot_listeners` em `America/Sao_Paulo`), a **Cloud Billing API v1** (plano real `Blaze (Pay-as-you-go)`) e a **Firestore Admin API v1** (metadados do banco), com fallback para a telemetria local.
+- **Visual e Gráficos (A1):** Redesenho de alto contraste para Claro/Bege/Grafite/Escuro, tipografia ampliada, `teacher-theme-scope` em `AdminPanelView` e gráficos interativos com alternância **`Barras` | `Linha` | `Tabela`**, rótulos numéricos diretos nos picos e seleção automática do maior pico.
+
+**Ações Executadas:**
+1. **Cloud Function Gen 2 (`backend/functions/index.js`, `backend/functions/package.json`, `firebase.json`):**
+   - Criada e publicada `getOfficialFirebaseMetrics` (`us-central1`) validando ID Token do admin, consultando Cloud Monitoring (últimos 15 dias + 24h hora a hora em `America/Sao_Paulo`), Cloud Billing (`Blaze`) e listeners ativos.
+2. **Integração Frontend (`frontend/src/services/firestoreTelemetryService.ts`):**
+   - Atualizado `FIREBASE_MONITOR_METADATA` para o plano real `Blaze (Pay-as-you-go)` e endpoint oficial `metricsEndpointUrl`.
+   - Atualizado `fetchAdminMonitoringSnapshot` para priorizar `cloud_monitoring` com `byFeature` + fallback automático para `system_metrics_daily`.
+3. **Redesenho Alto Contraste & Gráficos (`AdminPanelView.tsx`, `AdminMonitoringView.tsx`, `index.css`):**
+   - Adicionado `teacher-theme-scope` em `AdminPanelView.tsx` e banners `.admin-banner-ok`/`.admin-banner-warning`/`.admin-banner-critical` WCAG AAA em `index.css`.
+   - Criado `InteractiveMetricsChart` com modos `Barras` (padrão), `Linha` e `Tabela`, rótulos nos picos, seleção automática do maior pico e painel de detalhes com navegação `‹`/`›`.
+4. **Testes (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionados testes `15.1` e `15.2` cobrindo a Cloud Function, o serviço oficial e o redesenho visual/gráficos.

@@ -1250,6 +1250,52 @@ await runTest('14.2 UI mantém Corrigir Todas Novamente, escopo individuais, 3 n
   assert.ok(gradingModalSrc.includes('AUTO_GRADE_STRICTNESS_META') && gradingModalSrc.includes('selectedStrictness'));
 });
 
+await runTest('15.1 Cloud Function oficial consulta Cloud Monitoring v3, Cloud Billing e protege rota admin', () => {
+  const fnSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'backend/functions/index.js'),
+    'utf8'
+  );
+  const fnPkg = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, 'backend/functions/package.json'), 'utf8')
+  );
+  const firebaseCfg = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, 'firebase.json'), 'utf8')
+  );
+  assert.equal(fnPkg.engines?.node, '22');
+  assert.ok(Array.isArray(firebaseCfg.functions) && firebaseCfg.functions[0]?.source === 'backend/functions');
+  assert.ok(fnSrc.includes('verifyIdToken'));
+  assert.ok(fnSrc.includes('firestore.googleapis.com/document/read_count'));
+  assert.ok(fnSrc.includes('firestore.googleapis.com/document/write_count'));
+  assert.ok(fnSrc.includes('firestore.googleapis.com/document/delete_count'));
+  assert.ok(fnSrc.includes('cloudbilling.googleapis.com/v1/projects/'));
+  assert.ok(fnSrc.includes('America/Sao_Paulo'));
+});
+
+await runTest('15.2 Painel Admin aplica alto contraste, plano real Blaze, Cloud Monitoring e gráficos 3 modos', () => {
+  const adminPanelSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/AdminPanelView.tsx'),
+    'utf8'
+  );
+  const adminMonSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/AdminMonitoringView.tsx'),
+    'utf8'
+  );
+  const telemetrySrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/services/firestoreTelemetryService.ts'),
+    'utf8'
+  );
+  const cssSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/index.css'),
+    'utf8'
+  );
+  assert.ok(adminPanelSrc.includes('teacher-theme-scope'));
+  assert.ok(cssSrc.includes('.admin-banner-ok') && cssSrc.includes('.admin-banner-critical'));
+  assert.ok(telemetrySrc.includes('metricsEndpointUrl') && telemetrySrc.includes('Blaze (Pay-as-you-go)'));
+  assert.ok(telemetrySrc.includes("metricsSource = 'cloud_monitoring'"));
+  assert.ok(adminMonSrc.includes('InteractiveMetricsChart') && adminMonSrc.includes('Google Cloud Monitoring'));
+  assert.ok(adminMonSrc.includes("displayMode === 'table'") && adminMonSrc.includes("displayMode === 'bars'") && adminMonSrc.includes("displayMode === 'line'"));
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

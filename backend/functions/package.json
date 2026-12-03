@@ -1,0 +1,14 @@
+{
+  "name": "sqleditor-firebase-functions",
+  "description": "Cloud Functions Gen 2 para monitoramento oficial do Firebase/Cloud Firestore no SQLEditor",
+  "private": true,
+  "main": "index.js",
+  "engines": {
+    "node": "22"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "firebase-functions": "^6.1.0",
+    "google-auth-library": "^9.15.0"
+  }
+}

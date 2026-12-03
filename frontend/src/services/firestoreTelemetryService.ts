@@ -24,7 +24,11 @@ export const FIREBASE_MONITOR_METADATA = {
   databaseName: '(default)',
   databaseType: 'Cloud Firestore (Native • Standard)',
   serverRegion: 'nam5 (Multi-Region US)',
-  planName: 'Spark (Gratuito)',
+  planId: 'blaze' as const,
+  planName: 'Blaze (Pay-as-you-go)',
+  metricsEndpointUrl:
+    (import.meta as any)?.env?.VITE_FIREBASE_METRICS_URL ||
+    'https://us-central1-antigravitysqleditor.cloudfunctions.net/getOfficialFirebaseMetrics',
   dailyLimits: {
     reads: 50_000,
     writes: 20_000,
@@ -293,6 +297,29 @@ export async function checkFirestoreHealth(): Promise<FirestoreHealthResult> {
   }
 }
 
+export interface OfficialFirebaseMetricsPayload {
+  source: 'cloud_monitoring';
+  timezone: string;
+  fetchedAt: string;
+  billing: {
+    billingEnabled: boolean;
+    planId: 'blaze' | 'spark';
+    planName: string;
+  };
+  database: {
+    projectId: string;
+    databaseName: string;
+    locationId: string;
+    type: string;
+    edition: string;
+    freeTier: boolean;
+  };
+  activeListeners: number | null;
+  todayMetrics: FirestoreDailyMetricsDoc;
+  last15Days: FirestoreDailyMetricsDoc[];
+  recentOpsPerMin: { readsPerMin: number; writesPerMin: number; deletesPerMin: number };
+}
+
 export interface AdminMonitoringSnapshot {
   health: FirestoreHealthResult;
   todayMetrics: FirestoreDailyMetricsDoc;
@@ -304,6 +331,24 @@ export interface AdminMonitoringSnapshot {
   onlineStudentsCount: number;
   activeExamClasses: Array<{ id: string; name: string; label: string; startedAt?: string | null }>;
   recentOpsPerMin: { readsPerMin: number; writesPerMin: number; deletesPerMin: number };
+  metricsSource: 'cloud_monitoring' | 'app_telemetry';
+  metricsSourceNote: string;
+  officialError?: string | null;
+  billing: {
+    billingEnabled: boolean;
+    planId: 'blaze' | 'spark';
+    planName: string;
+  };
+  database: {
+    projectId: string;
+    databaseName: string;
+    locationId: string;
+    type: string;
+    edition: string;
+    freeTier: boolean;
+  };
+  activeListeners: number | null;
+  appTelemetryTodayReads: number;
 }
 
 function emptyDailyDoc(dateKey: string): FirestoreDailyMetricsDoc {
@@ -341,8 +386,48 @@ function normalizeDailyDoc(dateKey: string, raw: any): FirestoreDailyMetricsDoc 
   };
 }
 
+async function fetchOfficialMetricsFromCloudFunction(): Promise<{
+  payload: OfficialFirebaseMetricsPayload | null;
+  error: string | null;
+}> {
+  try {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      return { payload: null, error: 'Sessão administrativa não autenticada.' };
+    }
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch(FIREBASE_MONITOR_METADATA.metricsEndpointUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(12_000),
+    });
+
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => null);
+      return {
+        payload: null,
+        error: errBody?.error || `HTTP ${res.status} ao consultar Cloud Monitoring.`,
+      };
+    }
+
+    const data = (await res.json()) as OfficialFirebaseMetricsPayload;
+    if (!data || !Array.isArray(data.last15Days) || !data.todayMetrics) {
+      return { payload: null, error: 'Resposta inválida da Cloud Function de métricas.' };
+    }
+    return { payload: data, error: null };
+  } catch (err: any) {
+    return {
+      payload: null,
+      error: err?.message || 'Cloud Function de monitoramento oficial indisponível.',
+    };
+  }
+}
+
 /**
- * Coleta visão consolidada para o Painel do Administrador (saúde, 15 dias, usuários online e provas ativas).
+ * Coleta visão consolidada para o Painel do Administrador (Cloud Monitoring oficial com fallback local).
  */
 export async function fetchAdminMonitoringSnapshot(): Promise<AdminMonitoringSnapshot> {
   // Garante envio do que estiver acumulado no cliente antes da leitura
@@ -353,16 +438,8 @@ export async function fetchAdminMonitoringSnapshot(): Promise<AdminMonitoringSna
   const minDateKey = dateKeys[0];
 
   const healthPromise = checkFirestoreHealth();
-
-  const metricsPromise = getDocs(
-    query(
-      collection(db, 'system_metrics_daily'),
-      where('dateKey', '>=', minDateKey),
-      orderBy('dateKey', 'asc'),
-      limit(20)
-    )
-  ).catch(() => null);
-
+  const officialPromise = fetchOfficialMetricsFromCloudFunction();
+  const todayAppTelemetryPromise = getDoc(doc(db, 'system_metrics_daily', todayKey)).catch(() => null);
   const usersPromise = getDocs(collection(db, 'users')).catch(() => null);
   const presencePromise = getDocs(
     query(collection(db, 'class_presence'), where('isOnline', '==', true), limit(400))
@@ -371,30 +448,103 @@ export async function fetchAdminMonitoringSnapshot(): Promise<AdminMonitoringSna
     query(collection(db, 'classes'), where('classroomMode', '==', 'exam'), limit(50))
   ).catch(() => null);
 
-  const [health, metricsSnap, usersSnap, presenceSnap, examClassesSnap] =
+  const [health, officialRes, todayAppSnap, usersSnap, presenceSnap, examClassesSnap] =
     await Promise.all([
       healthPromise,
-      metricsPromise,
+      officialPromise,
+      todayAppTelemetryPromise,
       usersPromise,
       presencePromise,
       examClassesPromise,
     ]);
 
-  const metricsMap = new Map<string, FirestoreDailyMetricsDoc>();
-  metricsSnap?.forEach((d) => {
-    const normalized = normalizeDailyDoc(d.id, d.data());
-    metricsMap.set(normalized.dateKey, normalized);
-  });
+  const appTodayDoc = todayAppSnap?.exists()
+    ? normalizeDailyDoc(todayKey, todayAppSnap.data())
+    : emptyDailyDoc(todayKey);
 
-  const last15Days = dateKeys.map((dk) => metricsMap.get(dk) || emptyDailyDoc(dk));
-  const todayMetrics = metricsMap.get(todayKey) || emptyDailyDoc(todayKey);
-
-  // Soma o que eventualmente ainda está pendente no navegador atual para visualização instantânea
+  // Soma o que eventualmente ainda está pendente no navegador atual para fallback/comparação
   const pending = pendingBuffer;
   if (pending && pending.dateKey === todayKey) {
-    todayMetrics.reads += pending.reads;
-    todayMetrics.writes += pending.writes;
-    todayMetrics.deletes += pending.deletes;
+    appTodayDoc.reads += pending.reads;
+    appTodayDoc.writes += pending.writes;
+    appTodayDoc.deletes += pending.deletes;
+  }
+  const appTelemetryTodayReads = appTodayDoc.reads;
+
+  let todayMetrics: FirestoreDailyMetricsDoc;
+  let last15Days: FirestoreDailyMetricsDoc[];
+  let metricsSource: 'cloud_monitoring' | 'app_telemetry' = 'app_telemetry';
+  let metricsSourceNote =
+    'Telemetria agregada do app (fallback) — aguardando resposta do Google Cloud Monitoring.';
+  let officialError: string | null = officialRes.error;
+  let billing: AdminMonitoringSnapshot['billing'] = {
+    billingEnabled: true,
+    planId: FIREBASE_MONITOR_METADATA.planId,
+    planName: FIREBASE_MONITOR_METADATA.planName,
+  };
+  let database: AdminMonitoringSnapshot['database'] = {
+    projectId: FIREBASE_MONITOR_METADATA.projectId,
+    databaseName: FIREBASE_MONITOR_METADATA.databaseName,
+    locationId: 'nam5',
+    type: 'FIRESTORE_NATIVE',
+    edition: 'STANDARD',
+    freeTier: true,
+  };
+  let activeListeners: number | null = null;
+  const localRate = getRecentOpsPerMinute();
+  let recentOpsPerMin = { ...localRate };
+
+  if (officialRes.payload) {
+    const off = officialRes.payload;
+    metricsSource = 'cloud_monitoring';
+    metricsSourceNote =
+      'Dados oficiais em tempo quase real via Google Cloud Monitoring API v3 & Cloud Billing (America/Sao_Paulo).';
+    officialError = null;
+    if (off.billing) {
+      billing = {
+        billingEnabled: Boolean(off.billing.billingEnabled),
+        planId: off.billing.planId === 'spark' ? 'spark' : 'blaze',
+        planName: off.billing.planName || FIREBASE_MONITOR_METADATA.planName,
+      };
+    }
+    if (off.database) {
+      database = off.database;
+    }
+    activeListeners = typeof off.activeListeners === 'number' ? off.activeListeners : null;
+
+    const offMap = new Map<string, FirestoreDailyMetricsDoc>();
+    off.last15Days.forEach((d) => {
+      const normalized = normalizeDailyDoc(d.dateKey, d);
+      offMap.set(normalized.dateKey, normalized);
+    });
+    last15Days = dateKeys.map((dk) => offMap.get(dk) || emptyDailyDoc(dk));
+    todayMetrics = normalizeDailyDoc(todayKey, off.todayMetrics);
+    todayMetrics.byFeature = appTodayDoc.byFeature || {};
+
+    if (off.recentOpsPerMin) {
+      recentOpsPerMin = {
+        readsPerMin: Math.max(off.recentOpsPerMin.readsPerMin || 0, localRate.readsPerMin),
+        writesPerMin: Math.max(off.recentOpsPerMin.writesPerMin || 0, localRate.writesPerMin),
+        deletesPerMin: Math.max(off.recentOpsPerMin.deletesPerMin || 0, localRate.deletesPerMin),
+      };
+    }
+  } else {
+    const metricsSnap = await getDocs(
+      query(
+        collection(db, 'system_metrics_daily'),
+        where('dateKey', '>=', minDateKey),
+        orderBy('dateKey', 'asc'),
+        limit(20)
+      )
+    ).catch(() => null);
+
+    const metricsMap = new Map<string, FirestoreDailyMetricsDoc>();
+    metricsSnap?.forEach((d) => {
+      const normalized = normalizeDailyDoc(d.id, d.data());
+      metricsMap.set(normalized.dateKey, normalized);
+    });
+    last15Days = dateKeys.map((dk) => metricsMap.get(dk) || emptyDailyDoc(dk));
+    todayMetrics = metricsMap.get(todayKey) || appTodayDoc;
   }
 
   let totalRegisteredUsers = 0;
@@ -443,6 +593,13 @@ export async function fetchAdminMonitoringSnapshot(): Promise<AdminMonitoringSna
     onlineUsersCount: onlineUidSet.size,
     onlineStudentsCount: onlineStudentUidSet.size,
     activeExamClasses,
-    recentOpsPerMin: getRecentOpsPerMinute(),
+    recentOpsPerMin,
+    metricsSource,
+    metricsSourceNote,
+    officialError,
+    billing,
+    database,
+    activeListeners,
+    appTelemetryTodayReads,
   };
 }

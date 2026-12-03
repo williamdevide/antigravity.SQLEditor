@@ -317,7 +317,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ onBackToWorkspac
   }
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[var(--bg-primary)] p-3 sm:p-6 lg:p-8 animate-fadeIn">
+    <div className="teacher-theme-scope flex-1 overflow-y-auto bg-[var(--bg-primary)] p-3 sm:p-6 lg:p-8 animate-fadeIn">
       <div className="max-w-7xl mx-auto space-y-5 sm:space-y-8">
         {/* Top Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[var(--border-color)]">
