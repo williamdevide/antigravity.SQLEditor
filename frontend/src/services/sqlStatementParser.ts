@@ -531,6 +531,18 @@ function shouldStartNewStatementBeforeVerb(
     ) {
       return false;
     }
+    // Evita quebrar um SELECT malformado com outro SELECT na mesma linha sem ';'
+    // (ex: "SELECT CAMPOS FROM SELECT OUTROS CAMPOS") ou um SELECT sem FROM curto
+    if (state.firstKeyword === 'SELECT') {
+      if (incomingLine === prevTok.endLine) {
+        return false;
+      }
+      const hasFrom = state.tokens.some((t) => t.type === 'word' && t.upper === 'FROM');
+      const hasParen = state.tokens.some((t) => t.type === 'symbol' && t.value === '(');
+      if (!hasFrom && !hasParen && state.tokens.length <= 6) {
+        return false;
+      }
+    }
   }
 
   if (

@@ -84,6 +84,7 @@ import {
 } from '../services/classroomRealtimeService';
 import { StudentMonitorModal } from './StudentMonitorModal';
 import { ExamGradingModal } from './ExamGradingModal';
+import { SubmissionOriginalViewerModal } from './SubmissionOriginalViewerModal';
 import { ExamResultsAnalyticsModal } from './ExamResultsAnalyticsModal';
 import { ExamLiveProgressPanel } from './ExamLiveProgressPanel';
 import { countExpectedExamQuestions } from '../utils/examProgress';
@@ -241,6 +242,9 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   const [submissions, setSubmissions] = useState<SavedScriptItem[]>([]);
   const [isLoadingSubmissions, setIsLoadingSubmissions] = useState(false);
   const [viewingSubmission, setViewingSubmission] = useState<SavedScriptItem | null>(null);
+  const [viewingOriginalSubmission, setViewingOriginalSubmission] =
+    useState<SavedScriptItem | null>(null);
+  const [preserveManualCutsInBatch, setPreserveManualCutsInBatch] = useState<boolean>(true);
   const [examLogs, setExamLogs] = useState<ExamAuditLogItem[]>([]);
   const [isExamLogsModalOpen, setIsExamLogsModalOpen] = useState(false);
   const [analyticsSessionId, setAnalyticsSessionId] = useState<string | null>(null);
@@ -2074,12 +2078,21 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         // Cede um frame para o navegador renderizar o avanço da barra entre execuções síncronas
         await new Promise((resolve) => window.setTimeout(resolve, 16));
 
+        const selectedBatchExam = classExamMaterials.find((e) => e.id === batchGradeExamId);
+        const keepManualCuts = Boolean(
+          sub.autoGradeDetails?.hasManualCuts &&
+            sub.autoGradeDetails.questionCuts &&
+            sub.autoGradeDetails.questionCuts.length > 0 &&
+            (batchGradeScope !== 'regrade_all' || preserveManualCutsInBatch)
+        );
         const details = autoGradeStudentSubmission({
           studentSql: sub.content,
           answerKeySql: batchGradeAnswerKeySql,
           setupDatabaseScripts: classDbMaterials.map((d) => d.content),
           strictness: batchGradeStrictness,
           gradingOrigin: 'batch',
+          ...(keepManualCuts ? { customQuestionCuts: sub.autoGradeDetails!.questionCuts } : {}),
+          examTemplateSql: selectedBatchExam?.content || '',
         });
         await gradeExamSubmission(sub.id, {
           grade: details.score,
@@ -4083,6 +4096,15 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                             )}
                                             <button
                                               type="button"
+                                              onClick={() => setViewingOriginalSubmission(sub)}
+                                              title="Ver entrega original completa e visualizar/ajustar cortes das questões"
+                                              className="h-7 px-2 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 font-bold text-[10.5px] leading-none whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
+                                            >
+                                              <span className="material-symbols-outlined text-[13px]">description</span>
+                                              <span>Ver Original</span>
+                                            </button>
+                                            <button
+                                              type="button"
                                               onClick={() => setViewingSubmission(sub)}
                                               className={`h-7 px-2 rounded-lg text-white font-bold text-[10.5px] leading-none whitespace-nowrap cursor-pointer shadow-sm inline-flex items-center gap-1 transition-colors ${
                                                 graded
@@ -4204,6 +4226,15 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                               </td>
                                               <td className="px-3 py-2 text-right whitespace-nowrap">
                                                 <div className="inline-flex items-center justify-end gap-1 flex-nowrap">
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setViewingOriginalSubmission(extraSub)}
+                                                    title="Ver entrega original completa e visualizar/ajustar cortes das questões"
+                                                    className="h-7 px-2 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 font-bold text-[10.5px] leading-none whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
+                                                  >
+                                                    <span className="material-symbols-outlined text-[13px]">description</span>
+                                                    <span>Ver Original</span>
+                                                  </button>
                                                   <button
                                                     type="button"
                                                     onClick={() => setViewingSubmission(extraSub)}
@@ -6303,6 +6334,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
           classDatabaseScripts={classDbMaterials}
           teacherUid={user.uid}
           onClose={() => setViewingSubmission(null)}
+          onViewOriginal={(subToInspect) => setViewingOriginalSubmission(subToInspect)}
           onClearGrade={async (submissionId) => {
             const target = submissions.find((s) => s.id === submissionId) || viewingSubmission;
             await handleClearSubmissionGrade(target);
@@ -6361,6 +6393,68 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
             showFeedback(
               'success',
               `Nota ${grade.toFixed(1)} / 100 salva${gradePublished ? ' e publicada para o aluno' : ''}!`
+            );
+          }}
+        />
+      )}
+
+      {/* MODAL DE VISUALIZAÇÃO DA ENTREGA ORIGINAL INTEIRA E AJUSTE DE CORTES POR QUESTÃO */}
+      {viewingOriginalSubmission && user && (
+        <SubmissionOriginalViewerModal
+          submission={viewingOriginalSubmission}
+          classMaterials={materials}
+          onClose={() => setViewingOriginalSubmission(null)}
+          onApplyCutsAndRegrade={async ({
+            submission: targetSub,
+            strictness: chosenStrictness,
+            result: finalDetails,
+            hasManualCuts: manualFlag,
+          }) => {
+            const feedbackText = manualFlag
+              ? `Correção com cortes manuais ajustados • Critério ${AUTO_GRADE_STRICTNESS_META[chosenStrictness].label}`
+              : `Correção automática (cortes recalculados) • Critério ${AUTO_GRADE_STRICTNESS_META[chosenStrictness].label}`;
+            const updatedDetails = {
+              ...finalDetails,
+              hasManualCuts: manualFlag,
+            };
+            const publishedState = Boolean(targetSub.gradePublished);
+            await gradeExamSubmission(targetSub.id, {
+              grade: updatedDetails.score,
+              teacherFeedback: feedbackText,
+              gradedBy: user.uid,
+              gradePublished: publishedState,
+              autoGradeDetails: updatedDetails,
+            });
+            const updatedFields: Partial<SavedScriptItem> = {
+              grade: updatedDetails.score,
+              teacherFeedback: feedbackText,
+              gradePublished: publishedState,
+              autoGradeDetails: updatedDetails,
+            };
+            setSubmissions((prev) =>
+              prev.map((s) => (s.id === targetSub.id ? { ...s, ...updatedFields } : s))
+            );
+            setViewingSubmission((prev) =>
+              prev && prev.id === targetSub.id ? { ...prev, ...updatedFields } : prev
+            );
+            if (selectedClass) {
+              await logExamAuditEvent({
+                classId: selectedClass.id,
+                action: 'SUBMISSION_GRADE_EDITED',
+                actorUid: actorInfo.uid,
+                actorName: actorInfo.name,
+                actorEmail: actorInfo.email,
+                studentUid: targetSub.authorUid,
+                studentName: formatStudentDisplayName(targetSub.authorName, targetSub.authorEmail),
+                examSessionId: targetSub.examSessionId || null,
+                examSessionLabel: targetSub.examSessionLabel || null,
+                submissionId: targetSub.id,
+                details: `Cortes por questão ${manualFlag ? 'ajustados manualmente' : 'recalculados'} e recorrigidos para ${formatStudentDisplayName(targetSub.authorName, targetSub.authorEmail)}: ${updatedDetails.score.toFixed(1)}/100.`,
+              });
+            }
+            showFeedback(
+              'success',
+              `Cortes aplicados e nota atualizada para ${updatedDetails.score.toFixed(1)} / 100!`
             );
           }}
         />
@@ -6522,12 +6616,26 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                     </span>
                     <span className="font-mono font-bold shrink-0">{proc.studentGroups.length}</span>
                   </button>
+
+                  {batchGradeScope === 'regrade_all' && (
+                    <label className="flex items-start gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={preserveManualCutsInBatch}
+                        onChange={(e) => setPreserveManualCutsInBatch(e.target.checked)}
+                        className="mt-0.5 rounded accent-amber-500"
+                      />
+                      <span>
+                        <strong>Preservar cortes manuais ajustados na tela &quot;Ver Original&quot;</strong> (desmarque para recalcular todos os cortes automaticamente)
+                      </span>
+                    </label>
+                  )}
                 </div>
               </div>
 
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 leading-relaxed">
                 As notas geradas serão salvas inicialmente como <strong>Rascunho</strong> com o critério{' '}
-                <strong>{AUTO_GRADE_STRICTNESS_META[batchGradeStrictness].label}</strong> para revisão antes de publicar aos alunos.
+                <strong>{AUTO_GRADE_STRICTNESS_META[batchGradeStrictness].label}</strong> para revisão antes de publicar aos alunos. Cortes manuais definidos em &quot;Ver Original&quot; são sempre preservados automaticamente na correção em lote.
               </div>
 
               {classExamMaterials.length > 0 && (

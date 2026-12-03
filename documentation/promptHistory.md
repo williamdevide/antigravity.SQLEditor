@@ -4826,3 +4826,36 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Recalibrado `SQLEDITOR_OPERATION_RATES` no simulador de custos.
 6. **Testes (`frontend/scripts/runQualityTests.mjs`):**
    - Atualizado teste `13.1` para o novo patamar `spark_ok` em dia comum e adicionados testes `17.1` e `17.2`.
+
+---
+
+### Prompt 71
+> `/agente-orquestrador /grill-me /goal precisamos corrigir e melhorar duas situações: - nas entregas das avaliações preciso ter um botão onde consiga ver a entrega original do aluno inteira, sem as separações por questões que aparecem no editar correção. - nessa tela devo ter um flag que exiba os cortes feitos para separar as questões dos alunos (inclusive podendo mudar a posição desse corte). isso porque tive um aluno que entregou as questões 1, 2, 3, 4, 7, 8, 9 10. contudo nossa correção interpretou que ele entregou as questões 1, 2, 3, 4, 5, 6, 7, 8. mas lendo as respostas depois da questão 4 na posição errada. isso não pode mais acontecer. - preciso que o corrigir todas tambem revise esse problema e corrija corretamente. - alem disso uma aluna escreveu "SELECT CAMPOS FROM SELECT OUTROS CAMPOS" E A CORREÇÃO INTERPRETOU COMO DUAS RESPOSTAS DIFERENTES. - analise todos esses casos, implemente o que eu pedi e me gere um report dos casos verificados.`
+
+**Decisões `/grill-me` aprovadas:**
+- **Tela Ver Original (`SubmissionOriginalViewerModal`):** Botão dedicado em cada entrega (principal e adicionais) + dentro do `ExamGradingModal`, abrindo a entrega inteira numerada sem separações por padrão e com flag **"Exibir cortes das questões"** (ajuste de linhas inicial/final, marcar vazia/atribuir linhas e **"Aplicar Cortes & Recorrigir"** com `hasManualCuts: true`).
+- **Segmentação & Parser:** Blocos ancorados (`-- N.`) ou com cortes manuais pertencem exclusivamente à questão correspondente sem nunca deslocar as seguintes (inclusive com múltiplos `SELECT`s ou consultas malformadas como `SELECT ... FROM SELECT ...` na mesma linha), detecção automática de entregas escritas no final (*bottom-writer*) e alinhamento monotônico semântico via Programação Dinâmica para entregas sem marcadores.
+- **Lote ("Corrigir Todas") & Relatório:** O lote preserva automaticamente cortes manuais salvos (com opção para recalcular ao marcar limpeza total) e o relatório comparativo de **I1DEV-A** e **I1DEV-B** foi gerado em modo somente leitura sem alterar documentos no Firestore.
+
+**Ações Executadas:**
+1. **Tipos & Parser SQL (`types/index.ts`, `sqlStatementParser.ts`):**
+   - Adicionados `QuestionCutSource`, `AutoGradeQuestionCut` e metadados de corte em `AutoGradeQueryDetail` e `AutoGradeDetails` (`questionCuts`, `segmentationMode`, `hasManualCuts`).
+   - Impedida a quebra indevida de `SELECT ... SELECT ...` na mesma linha sem `;` e de `SELECT` curto sem `FROM`/`(`.
+2. **Motor de Segmentação & Auto-Correção (`autoGraderService.ts`):**
+   - Preservação fiel da numeração 1-based de linhas em `filterLegacyExampleTabBlocks` e `stripSqlCommentsPreserveLines`.
+   - Implementados `extractQuestionAnchorsFromRawSql`, detecção *bottom-writer*/híbrida, `alignStatementsSemantically` (DP monotônica com recuperação exata 1-para-1 entre âncoras), `evaluateQuestionSlot`, `customQuestionCuts` e `previewSubmissionQuestionCuts`.
+3. **Interface de Correção & Entrega Original (`SubmissionOriginalViewerModal.tsx`, `ExamGradingModal.tsx`, `TeacherPanelView.tsx`):**
+   - Criado `SubmissionOriginalViewerModal.tsx` com flag **"Exibir cortes das questões"**, divisores coloridos, seleção por linha no editor, ajuste manual e prévia ao vivo da nota.
+   - Adicionados botões **Ver Original** na lista de entregas e **Ver Original / Cortes** no cabeçalho do `ExamGradingModal`, badges de linhas/origem por questão e preservação de cortes manuais no lote (`preserveManualCutsInBatch`).
+4. **Validação & Relatório Comparativo (`runQualityTests.mjs`, `exam_segmentation_audit_report.md`):**
+   - Bateria ampliada com testes `8.4` a `8.7`: **60/60 aprovados** e build (`tsc -b && vite build`) concluído sem erros.
+   - Gerado relatório comparativo completo das turmas **I1DEV-A** (`30` alunos) e **I1DEV-B** (`31` alunos) em modo estritamente somente leitura.
+
+---
+
+### Prompt 72
+> `atualize no github`
+
+**Ações Executadas:**
+1. Atualizado `documentation/promptHistory.md` com o registro do `Prompt 72`.
+2. Realizado `git add`, `git commit` e `git push` das alterações de visualização original/cortes e correção de alinhamento do corretor SQL para o repositório remoto no GitHub.

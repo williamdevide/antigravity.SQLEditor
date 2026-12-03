@@ -58,6 +58,9 @@ const clipboardGuard = await import(
 const autoGrader = await import(
   pathToFileURL(path.join(FRONTEND_DIR, 'src/services/autoGraderService.ts')).href
 );
+const parser = await import(
+  pathToFileURL(path.join(FRONTEND_DIR, 'src/services/sqlStatementParser.ts')).href
+);
 const examAnalytics = await import(
   pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/examAnalytics.ts')).href
 );
@@ -439,6 +442,234 @@ await runTest('8.3 firestore.rules inclui regras de exam_sessions para criação
   const rules = fs.readFileSync(path.join(ROOT_DIR, 'firestore.rules'), 'utf8');
   assert.ok(rules.includes('isValidExamSession'));
   assert.ok(rules.includes('match /exam_sessions/{sessionId}'));
+});
+
+await runTest('8.4 Alinhamento ancorado mantém Q5 e Q6 vazias quando aluno entrega 1,2,3,4,7,8,9,10 sem deslocar respostas', () => {
+  const setupDb = [
+    `CREATE TABLE clientes (id INT, nome TEXT, cidade TEXT);
+     INSERT INTO clientes VALUES (1, 'Ana', 'SP'), (2, 'Bruno', 'RJ');
+     CREATE TABLE produtos (id INT, titulo TEXT, preco INT);
+     INSERT INTO produtos VALUES (10, 'Mouse', 50), (11, 'Teclado', 150);`,
+  ];
+  const answerKey = `
+    -- 1. Clientes SP
+    SELECT nome FROM clientes WHERE cidade = 'SP';
+    -- 2. Clientes RJ
+    SELECT nome FROM clientes WHERE cidade = 'RJ';
+    -- 3. Todos clientes
+    SELECT COUNT(*) AS total FROM clientes;
+    -- 4. Produtos baratos
+    SELECT titulo FROM produtos WHERE preco < 100;
+    -- 5. Soma precos
+    SELECT SUM(preco) FROM produtos;
+    -- 6. Max preco
+    SELECT MAX(preco) FROM produtos;
+    -- 7. Produtos caros
+    SELECT titulo FROM produtos WHERE preco >= 100;
+    -- 8. Total produtos
+    SELECT COUNT(*) AS qtd FROM produtos;
+    -- 9. Cliente id 1
+    SELECT id FROM clientes WHERE id = 1;
+    -- 10. Produto id 11
+    SELECT id FROM produtos WHERE id = 11;
+  `;
+
+  // Caso A: aluno deixou cabeçalhos 5 e 6 em branco
+  const skippedWithEmptyHeaders = `
+-- 1. Clientes SP
+SELECT nome FROM clientes WHERE cidade = 'SP';
+-- 2. Clientes RJ
+SELECT nome FROM clientes WHERE cidade = 'RJ';
+-- 3. Todos clientes
+SELECT COUNT(*) FROM clientes;
+-- 4. Produtos baratos
+SELECT titulo FROM produtos WHERE preco < 100;
+-- 5. Soma precos
+-- 6. Max preco
+-- 7. Produtos caros
+SELECT titulo FROM produtos WHERE preco >= 100;
+-- 8. Total produtos
+SELECT COUNT(*) FROM produtos;
+-- 9. Cliente id 1
+SELECT id FROM clientes WHERE id = 1;
+-- 10. Produto id 11
+SELECT id FROM produtos WHERE id = 11;
+  `;
+  const resA = autoGrader.autoGradeStudentSubmission({
+    studentSql: skippedWithEmptyHeaders,
+    answerKeySql: answerKey,
+    setupDatabaseScripts: setupDb,
+  });
+  assert.equal(resA.segmentationMode, 'anchor');
+  assert.equal(resA.items.length, 10);
+  assert.equal(resA.items[4].earnedPoints, 0);
+  assert.equal(resA.items[4].studentSqlClean, '');
+  assert.equal(resA.items[5].earnedPoints, 0);
+  assert.equal(resA.items[5].studentSqlClean, '');
+  assert.equal(resA.items[6].passed, true);
+  assert.equal(resA.items[9].passed, true);
+  assert.equal(resA.score, 80);
+
+  // Caso B: aluno apagou completamente os comentários -- 5. e -- 6.
+  const skippedWithoutHeaders = `
+-- 1. Clientes SP
+SELECT nome FROM clientes WHERE cidade = 'SP';
+-- 2. Clientes RJ
+SELECT nome FROM clientes WHERE cidade = 'RJ';
+-- 3. Todos clientes
+SELECT COUNT(*) FROM clientes;
+-- 4. Produtos baratos
+SELECT titulo FROM produtos WHERE preco < 100;
+-- 7. Produtos caros
+SELECT titulo FROM produtos WHERE preco >= 100;
+-- 8. Total produtos
+SELECT COUNT(*) FROM produtos;
+-- 9. Cliente id 1
+SELECT id FROM clientes WHERE id = 1;
+-- 10. Produto id 11
+SELECT id FROM produtos WHERE id = 11;
+  `;
+  const resB = autoGrader.autoGradeStudentSubmission({
+    studentSql: skippedWithoutHeaders,
+    answerKeySql: answerKey,
+    setupDatabaseScripts: setupDb,
+  });
+  assert.equal(resB.items[4].earnedPoints, 0);
+  assert.equal(resB.items[5].earnedPoints, 0);
+  assert.equal(resB.items[6].passed, true);
+  assert.equal(resB.score, 80);
+});
+
+await runTest('8.5 Alinhamento semântico sem marcadores evita deslocamento de questões puladas via DP', () => {
+  const setupDb = [
+    `CREATE TABLE alunos (id INT, nome TEXT, nota INT);
+     INSERT INTO alunos VALUES (1, 'Ana', 90), (2, 'Bruno', 50);
+     CREATE TABLE cursos (id INT, titulo TEXT);
+     INSERT INTO cursos VALUES (10, 'Banco'), (20, 'Redes');`,
+  ];
+  const answerKey = `
+    SELECT nome FROM alunos WHERE nota >= 80;
+    SELECT nome FROM alunos WHERE nota < 60;
+    SELECT titulo FROM cursos WHERE id = 10;
+    SELECT titulo FROM cursos WHERE id = 20;
+    SELECT COUNT(*) FROM alunos;
+  `;
+  // Aluno respondeu apenas Q1, Q2, Q4 e Q5 (pulou Q3, sem comentários)
+  const unanchoredSkipped = `
+    SELECT nome FROM alunos WHERE nota >= 80;
+    SELECT nome FROM alunos WHERE nota < 60;
+    SELECT titulo FROM cursos WHERE id = 20;
+    SELECT COUNT(*) FROM alunos;
+  `;
+  const res = autoGrader.autoGradeStudentSubmission({
+    studentSql: unanchoredSkipped,
+    answerKeySql: answerKey,
+    setupDatabaseScripts: setupDb,
+  });
+  assert.equal(res.segmentationMode, 'semantic');
+  assert.equal(res.items[0].passed, true);
+  assert.equal(res.items[1].passed, true);
+  assert.equal(res.items[2].studentSqlClean, '');
+  assert.equal(res.items[2].earnedPoints, 0);
+  assert.equal(res.items[3].passed, true);
+  assert.equal(res.items[4].passed, true);
+  assert.equal(res.score, 80);
+});
+
+await runTest('8.6 Parser não divide SELECT ... FROM SELECT ... em duas respostas e isola múltiplos SELECTs no mesmo bloco', () => {
+  const malformedSameLine = parser.parseSqlStatementsWithRanges('SELECT CAMPOS FROM SELECT OUTROS CAMPOS');
+  assert.equal(malformedSameLine.length, 1);
+
+  const setupDb = [
+    `CREATE TABLE alunos (id INT, nome TEXT, nota INT);
+     INSERT INTO alunos VALUES (1, 'Ana', 90), (2, 'Bruno', 50);`,
+  ];
+  const answerKey = `
+    -- 1. Listar todos
+    SELECT * FROM alunos;
+    -- 2. Selecionar notas >= 80
+    SELECT nome FROM alunos WHERE nota >= 80;
+    -- 3. Contar alunos
+    SELECT COUNT(*) FROM alunos;
+  `;
+  const multiSelectInQ1 = `
+-- 1. Listar todos
+SELECT CAMPOS FROM SELECT OUTROS CAMPOS
+-- 2. Selecionar notas >= 80
+SELECT * FROM alunos;
+SELECT nome FROM alunos WHERE nota >= 80;
+-- 3. Contar alunos
+SELECT COUNT(*) FROM alunos;
+  `;
+  const res = autoGrader.autoGradeStudentSubmission({
+    studentSql: multiSelectInQ1,
+    answerKeySql: answerKey,
+    setupDatabaseScripts: setupDb,
+    strictness: 'lenient',
+  });
+  assert.equal(res.items.length, 3);
+  assert.equal(res.items[0].passed, false);
+  assert.equal(res.items[1].passed, true);
+  assert.equal(res.items[2].passed, true);
+  assert.ok(res.items[1].breakdown?.some((b) => b.includes('2 instruções SQL')));
+});
+
+await runTest('8.7 Detecção de respostas agrupadas ao final (bottom-writer) e suporte a cortes manuais customQuestionCuts', () => {
+  const setupDb = [
+    `CREATE TABLE vendas (id INT, valor INT);
+     INSERT INTO vendas VALUES (1, 100), (2, 200);`,
+  ];
+  const answerKey = `
+    SELECT COUNT(*) FROM vendas;
+    SELECT SUM(valor) FROM vendas;
+    SELECT MAX(valor) FROM vendas;
+  `;
+  const bottomWriterStudent = `
+-- 1. Contar vendas
+-- 2. Somar valores
+-- 3. Maior venda
+SELECT COUNT(*) FROM vendas;
+SELECT SUM(valor) FROM vendas;
+SELECT MAX(valor) FROM vendas;
+  `;
+  const preview = autoGrader.previewSubmissionQuestionCuts({
+    studentSql: bottomWriterStudent,
+    answerKeySql: answerKey,
+    setupDatabaseScripts: setupDb,
+  });
+  assert.equal(preview.score, 100);
+  assert.equal(preview.questionCuts?.[0]?.source, 'bottom');
+  assert.equal(preview.questionCuts?.[0]?.startLine, 5);
+
+  // Sobrescrita manual marcando Q2 como vazia
+  const customCuts = (preview.questionCuts || []).map((c) =>
+    c.questionIndex === 1 ? { ...c, startLine: null, endLine: null, source: 'manual' } : c
+  );
+  const manualRes = autoGrader.autoGradeStudentSubmission({
+    studentSql: bottomWriterStudent,
+    answerKeySql: answerKey,
+    setupDatabaseScripts: setupDb,
+    customQuestionCuts: customCuts,
+  });
+  assert.equal(manualRes.hasManualCuts, true);
+  assert.equal(manualRes.segmentationMode, 'manual');
+  assert.equal(manualRes.items[1].earnedPoints, 0);
+  assert.equal(manualRes.items[1].cutSource, 'manual');
+  assert.ok(Math.abs(manualRes.score - 66.7) < 0.2);
+
+  // Verifica integração na UI (botão Ver Original e modal dedicado)
+  const teacherSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'),
+    'utf8'
+  );
+  const viewerSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/SubmissionOriginalViewerModal.tsx'),
+    'utf8'
+  );
+  assert.ok(teacherSrc.includes('Ver Original'));
+  assert.ok(teacherSrc.includes('preserveManualCutsInBatch'));
+  assert.ok(viewerSrc.includes('Exibir cortes das questões'));
+  assert.ok(viewerSrc.includes('Aplicar Cortes & Recorrigir'));
 });
 
 // ---------------------------------------------------------------------------

@@ -29,6 +29,7 @@ interface ExamGradingModalProps {
   }) => void;
   onClearGrade?: (submissionId: string) => Promise<void>;
   onDeleteSubmission?: (submissionId: string) => void;
+  onViewOriginal?: (submission: SavedScriptItem) => void;
 }
 
 /**
@@ -44,6 +45,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
   onSaved,
   onClearGrade,
   onDeleteSubmission,
+  onViewOriginal,
 }) => {
   const [currentSubmission, setCurrentSubmission] = useState<SavedScriptItem>(initialSubmission);
   const [selectedExamId, setSelectedExamId] = useState<string>(classExams[0]?.id || '');
@@ -93,13 +95,37 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
     }
   }, [selectedExamId, classExams]);
 
-  const handleRunAutoGrade = () => {
+  // Sincroniza quando a entrega é atualizada externamente (ex: após aplicar cortes na tela Ver Original)
+  useEffect(() => {
+    if (initialSubmission.id !== currentSubmission.id) return;
+    setCurrentSubmission(initialSubmission);
+    setAutoDetails(initialSubmission.autoGradeDetails || undefined);
+    if (typeof initialSubmission.grade === 'number') {
+      setGrade(String(initialSubmission.grade));
+    }
+    if (initialSubmission.autoGradeDetails?.strictness) {
+      setSelectedStrictness(initialSubmission.autoGradeDetails.strictness);
+    }
+  }, [initialSubmission]);
+
+  const handleRunAutoGrade = (ignoreManualCuts = false) => {
+    const selectedExamObj = classExams.find((e) => e.id === selectedExamId);
+    const keepCuts =
+      !ignoreManualCuts &&
+      autoDetails?.hasManualCuts &&
+      autoDetails.questionCuts &&
+      autoDetails.questionCuts.length > 0
+        ? autoDetails.questionCuts
+        : undefined;
+
     const details = autoGradeStudentSubmission({
       studentSql: currentSubmission.content,
       answerKeySql,
       setupDatabaseScripts: classDatabaseScripts.map((d) => d.content),
       strictness: selectedStrictness,
       gradingOrigin: 'individual',
+      ...(keepCuts ? { customQuestionCuts: keepCuts } : {}),
+      examTemplateSql: selectedExamObj?.content || '',
     });
     setAutoDetails(details);
     setGrade(String(details.score));
@@ -232,7 +258,19 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap justify-end">
+            {onViewOriginal && (
+              <button
+                type="button"
+                onClick={() => onViewOriginal(currentSubmission)}
+                title="Abrir script original completo e visualizar/ajustar os cortes das questões"
+                className="px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[15px]">description</span>
+                <span>Ver Original / Cortes</span>
+              </button>
+            )}
+
             <div
               className={`px-3.5 py-1.5 rounded-2xl border font-black text-sm inline-flex items-center gap-1.5 whitespace-nowrap ${getGradeBadgeClasses(
                 numericGradePreview
@@ -347,7 +385,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleRunAutoGrade}
+                  onClick={() => handleRunAutoGrade(false)}
                   className="px-4 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-lg transition-all"
                 >
                   <span className="material-symbols-outlined text-[15px]">bolt</span>
@@ -355,10 +393,24 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                 </button>
               </div>
             </div>
-            <p className="text-[10.5px] text-[var(--text-secondary)]">
-              <strong>Critério selecionado ({AUTO_GRADE_STRICTNESS_META[selectedStrictness].label}):</strong>{' '}
-              {AUTO_GRADE_STRICTNESS_META[selectedStrictness].description}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[10.5px] text-[var(--text-secondary)]">
+                <strong>Critério selecionado ({AUTO_GRADE_STRICTNESS_META[selectedStrictness].label}):</strong>{' '}
+                {AUTO_GRADE_STRICTNESS_META[selectedStrictness].description}
+              </p>
+              {autoDetails?.hasManualCuts && (
+                <div className="flex items-center gap-2 text-[10.5px] text-amber-300 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg">
+                  <span>Cortes manuais preservados nesta entrega.</span>
+                  <button
+                    type="button"
+                    onClick={() => handleRunAutoGrade(true)}
+                    className="underline font-bold hover:text-amber-200 cursor-pointer"
+                  >
+                    Recalcular cortes automáticos
+                  </button>
+                </div>
+              )}
+            </div>
 
             {showAnswerKeyEditor && (
               <div className="space-y-2 pt-2 border-t border-[var(--border-color)]/60">
@@ -478,6 +530,31 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                               ? 'Acerto Parcial'
                               : 'Incorreta'}
                           </span>
+                          {(item.sourceStartLine || item.cutSource) && (
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                                item.cutSource === 'manual'
+                                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                                  : 'bg-sky-500/10 text-sky-300 border-sky-500/25'
+                              }`}
+                            >
+                              {item.sourceStartLine
+                                ? `L${item.sourceStartLine}–L${item.sourceEndLine ?? item.sourceStartLine}`
+                                : 'Sem linhas'}{' '}
+                              •{' '}
+                              {item.cutSource === 'manual'
+                                ? 'Corte Manual'
+                                : item.cutSource === 'anchor'
+                                ? 'Âncora'
+                                : item.cutSource === 'semantic'
+                                ? 'Semântica'
+                                : item.cutSource === 'bottom'
+                                ? 'Bloco Final'
+                                : item.cutSource === 'positional'
+                                ? 'Posicional'
+                                : 'Vazia'}
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-1.5 bg-[var(--bg-primary)] px-2.5 py-1 rounded-xl border border-[var(--border-color)]">

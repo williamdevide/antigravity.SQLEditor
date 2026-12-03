@@ -5,8 +5,10 @@ import { extractExamQuestionPrompts } from '../utils/examPromptExtractor';
 import type {
   AutoGradeDetails,
   AutoGradeQueryDetail,
+  AutoGradeQuestionCut,
   AutoGradeStrictness,
   GradingOrigin,
+  QuestionCutSource,
   SavedScriptItem,
 } from '../types';
 
@@ -109,35 +111,42 @@ export function summarizeExamGradingStrictness(
 
 /**
  * Remove eventuais blocos de abas auxiliares de exemplo em entregas legadas
- * quando houver pelo menos um bloco que não seja exemplo.
+ * preservando exatamente o número de linhas do arquivo original (substitui linhas removidas por linhas em branco).
  */
 function filterLegacyExampleTabBlocks(rawSql: string): string {
+  const normalized = (rawSql || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const markerRegex = /^--\s*===\s*ABA:\s*(.+?)\s*===/gim;
-  const matches = Array.from(rawSql.matchAll(markerRegex));
-  if (matches.length <= 1) return rawSql;
+  const matches = Array.from(normalized.matchAll(markerRegex));
+  if (matches.length <= 1) return normalized;
 
   const blocks: { title: string; content: string }[] = [];
   for (let i = 0; i < matches.length; i++) {
     const start = matches[i].index ?? 0;
-    const end = i + 1 < matches.length ? (matches[i + 1].index ?? rawSql.length) : rawSql.length;
+    const end = i + 1 < matches.length ? (matches[i + 1].index ?? normalized.length) : normalized.length;
     blocks.push({
       title: (matches[i][1] || '').trim(),
-      content: rawSql.slice(start, end),
+      content: normalized.slice(start, end),
     });
   }
 
   const nonExampleBlocks = blocks.filter((b) => !/exemplo/i.test(b.title));
   if (nonExampleBlocks.length > 0 && nonExampleBlocks.length < blocks.length) {
-    return nonExampleBlocks.map((b) => b.content).join('\n\n');
+    const prefix = normalized.slice(0, matches[0].index ?? 0);
+    return (
+      prefix +
+      blocks
+        .map((b) => (/exemplo/i.test(b.title) ? b.content.replace(/[^\n]/g, '') : b.content))
+        .join('')
+    );
   }
-  return rawSql;
+  return normalized;
 }
 
 /**
- * Remove rigorosamente todos os comentários SQL (--, # e /* ... *\/) preservando
- * literais de string ('...', "...") e identificadores com crase (`...`).
+ * Núcleo de remoção de comentários SQL (--, # e /* ... *\/) preservando
+ * literais de string ('...', "...") e identificadores com crase (`...`) e quebras de linha (\n).
  */
-export function stripSqlComments(sql: string): string {
+function stripSqlCommentsCore(sql: string): string {
   if (!sql) return '';
   let out = '';
   let inSingle = false;
@@ -254,6 +263,23 @@ export function stripSqlComments(sql: string): string {
     out += ch;
   }
 
+  return out;
+}
+
+/**
+ * Remove comentários SQL preservando rigorosamente a contagem e numeração original das linhas.
+ */
+function stripSqlCommentsPreserveLines(sql: string): string {
+  return stripSqlCommentsCore((sql || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n'));
+}
+
+/**
+ * Remove rigorosamente todos os comentários SQL (--, # e /* ... *\/) preservando
+ * literais de string ('...', "...") e identificadores com crase (`...`).
+ */
+export function stripSqlComments(sql: string): string {
+  const out = stripSqlCommentsCore(sql);
+  if (!out) return '';
   return out
     .split('\n')
     .map((line) => line.trimEnd())
@@ -267,15 +293,43 @@ interface IsolatedExecutionItem {
   rows: Record<string, any>[];
   columns: string[];
   error?: string;
+  codeStartLine?: number;
+  codeEndLine?: number;
+}
+
+interface ParsedSqlPiece {
+  statement: string;
+  codeStartLine?: number;
+  codeEndLine?: number;
+}
+
+function parseExecutableStatementsWithLines(rawSqlPreserveLines: string): ParsedSqlPiece[] {
+  const cleanWithLines = stripSqlCommentsPreserveLines(rawSqlPreserveLines);
+  if (!cleanWithLines.trim()) return [];
+  const parsed = parseSqlStatementsWithRanges(cleanWithLines);
+  const out: ParsedSqlPiece[] = [];
+  for (const item of parsed) {
+    const cleanStmt = item.text.trim();
+    if (!cleanStmt) continue;
+    if (/^(?:CREATE|DROP)\s+(?:DATABASE|SCHEMA)\b/i.test(cleanStmt) || /^USE\s+/i.test(cleanStmt)) {
+      continue;
+    }
+    out.push({
+      statement: cleanStmt,
+      codeStartLine: item.codeStartLine,
+      codeEndLine: item.codeEndLine,
+    });
+  }
+  return out;
 }
 
 /**
- * Executa um bloco SQL limpo (sem comentários) dentro de uma instância isolada do AlaSQL,
- * retornando os resultados de cada instrução executada sem afetar o IndexedDB do navegador.
+ * Executa uma lista já segmentada de instruções SQL dentro de uma instância isolada do AlaSQL,
+ * mantendo correspondência 1-para-1 com os itens de entrada.
  */
-function executeSqlScriptIsolated(
+function executePreParsedStatementsIsolated(
   setupScriptsSql: string[],
-  cleanTargetSql: string
+  pieces: ParsedSqlPiece[]
 ): IsolatedExecutionItem[] {
   const dbId = `autograde_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const isoDb = new (alasql as any).Database(dbId);
@@ -302,28 +356,29 @@ function executeSqlScriptIsolated(
       }
     }
 
-    // 2. Executa as instruções alvo já livres de comentários
-    const parsedTarget = parseSqlStatementsWithRanges(cleanTargetSql || '');
+    // 2. Executa as instruções alvo já livres de comentários mantendo linhas originais
     const results: IsolatedExecutionItem[] = [];
-
-    for (const item of parsedTarget) {
-      const cleanStmt = item.text.trim();
-      if (!cleanStmt) continue;
-      if (/^(?:CREATE|DROP)\s+(?:DATABASE|SCHEMA)\b/i.test(cleanStmt) || /^USE\s+/i.test(cleanStmt)) {
-        continue;
-      }
-
+    for (const piece of pieces) {
+      const cleanStmt = piece.statement.trim();
       try {
         const res = isoDb.exec(preprocessSqlQuery(cleanStmt));
         if (Array.isArray(res)) {
           const rows = res.filter((r) => r && typeof r === 'object');
           const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
-          results.push({ statement: cleanStmt, rows, columns });
+          results.push({
+            statement: cleanStmt,
+            rows,
+            columns,
+            codeStartLine: piece.codeStartLine,
+            codeEndLine: piece.codeEndLine,
+          });
         } else {
           results.push({
             statement: cleanStmt,
             rows: [{ affectedRows: Number(res) || 0 }],
             columns: ['affectedRows'],
+            codeStartLine: piece.codeStartLine,
+            codeEndLine: piece.codeEndLine,
           });
         }
       } catch (err: any) {
@@ -332,6 +387,8 @@ function executeSqlScriptIsolated(
           rows: [],
           columns: [],
           error: err?.message || 'Erro de execução SQL',
+          codeStartLine: piece.codeStartLine,
+          codeEndLine: piece.codeEndLine,
         });
       }
     }
@@ -342,6 +399,31 @@ function executeSqlScriptIsolated(
       delete (alasql as any).databases?.[dbId];
     } catch (_) {}
   }
+}
+
+/**
+ * Executa um bloco SQL limpo (sem comentários) dentro de uma instância isolada do AlaSQL,
+ * retornando os resultados de cada instrução executada sem afetar o IndexedDB do navegador.
+ */
+function executeSqlScriptIsolated(
+  setupScriptsSql: string[],
+  cleanTargetSql: string
+): IsolatedExecutionItem[] {
+  const parsedTarget = parseSqlStatementsWithRanges(cleanTargetSql || '');
+  const pieces: ParsedSqlPiece[] = [];
+  for (const item of parsedTarget) {
+    const cleanStmt = item.text.trim();
+    if (!cleanStmt) continue;
+    if (/^(?:CREATE|DROP)\s+(?:DATABASE|SCHEMA)\b/i.test(cleanStmt) || /^USE\s+/i.test(cleanStmt)) {
+      continue;
+    }
+    pieces.push({
+      statement: cleanStmt,
+      codeStartLine: item.codeStartLine,
+      codeEndLine: item.codeEndLine,
+    });
+  }
+  return executePreParsedStatementsIsolated(setupScriptsSql, pieces);
 }
 
 /**
@@ -388,6 +470,28 @@ interface SqlStructuralFeatures {
   selectItems: Set<string>;
   aggregates: Set<string>;
   clauses: Set<string>;
+  literals: Set<string>;
+  functions: Set<string>;
+}
+
+/**
+ * Extrai literais (strings e números) de uma instrução SQL para desempate semântico entre questões.
+ */
+function extractSqlLiterals(cleanStmt: string): Set<string> {
+  const literals = new Set<string>();
+  const strRegex = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
+  let sm: RegExpExecArray | null;
+  while ((sm = strRegex.exec(cleanStmt)) !== null) {
+    const val = (sm[1] ?? sm[2] ?? '').trim().toLowerCase();
+    if (val) literals.add(`s:${val}`);
+  }
+  const withoutStrings = cleanStmt.replace(strRegex, ' ');
+  const numRegex = /\b\d+(?:\.\d+)?\b/g;
+  let nm: RegExpExecArray | null;
+  while ((nm = numRegex.exec(withoutStrings)) !== null) {
+    literals.add(`n:${nm[0]}`);
+  }
+  return literals;
 }
 
 /**
@@ -441,6 +545,14 @@ export function extractSqlFeatures(cleanStmt: string): SqlStructuralFeatures {
     aggregates.add(am[1].toUpperCase());
   }
 
+  // Funções escalares/auxiliares (usadas apenas para afinidade semântica)
+  const functions = new Set<string>();
+  const fnRegex = /\b(UPPER|LOWER|ROUND|DATE_FORMAT|DATEDIFF|CURDATE|MONTH|YEAR|CONCAT|SUBSTRING|LEFT|RIGHT|COALESCE|IFNULL)\b/gi;
+  let fm: RegExpExecArray | null;
+  while ((fm = fnRegex.exec(upper)) !== null) {
+    functions.add(fm[1].toUpperCase());
+  }
+
   // Cláusulas estruturais
   const clauses = new Set<string>();
   if (/\bWHERE\b/.test(upper)) clauses.add('WHERE');
@@ -449,8 +561,11 @@ export function extractSqlFeatures(cleanStmt: string): SqlStructuralFeatures {
   if (/\bORDER\s+BY\b/.test(upper)) clauses.add('ORDER BY');
   if (/\bLIMIT\b/.test(upper)) clauses.add('LIMIT');
   if (/\bUNION\b/.test(upper)) clauses.add('UNION');
+  if (/\bIS\s+(?:NOT\s+)?NULL\b/.test(upper)) clauses.add('IS NULL');
 
-  return { verb, tables, joinCount, selectItems, aggregates, clauses };
+  const literals = extractSqlLiterals(normalized);
+
+  return { verb, tables, joinCount, selectItems, aggregates, clauses, literals, functions };
 }
 
 function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
@@ -708,28 +823,371 @@ function evaluateQuestionProportional(
   };
 }
 
+const ANCHOR_SEAL_REGEX = /^--\s*\[SQLEDITOR-SEAL-V\d+\].*$/i;
+const ANCHOR_TAB_REGEX = /^--\s*===\s*ABA:\s*.+?===\s*$/i;
+const ANCHOR_DECORATIVE_REGEX = /^(--|#|\/\/)\s*[=\-_*~#]{3,}\s*$/;
+const ANCHOR_META_REGEX =
+  /^(nome|aluno|turma|data|avaliação|avaliacao|curso|matrícula|matricula|obs|banco|selo criptográfico|integridade|não altere)\b/i;
+const ANCHOR_QUESTION_REGEX =
+  /^(?:quest[aã]o|exerc[ií]cio|item|q)\s*[#.:º°-]?\s*(\d{1,3})\b|^(\d{1,3})\s*(?:[)\]:]|(?:\.(?:\s|$))|(?:\-\s))/i;
+
+interface RawQuestionAnchor {
+  questionIndex: number; // 0-based
+  questionNumber: number; // 1-based
+  anchorLine: number; // 1-based
+  sliceStartLine: number; // 1-based
+  sliceEndLine: number; // 1-based inclusive
+}
+
 /**
- * Corrige automaticamente o código SQL do aluno comparando-o com o Gabarito SQL oficial,
- * eliminando todos os comentários de ambos antes de executar e pontuando de 0 a 100
- * com pesos iguais por questão e análise proporcional de acertos parciais.
+ * Localiza marcadores explícitos de questões nos comentários do script original (-- 1., -- Questão 2, etc.),
+ * mantendo ordem crescente única e calculando o intervalo de linhas [sliceStartLine..sliceEndLine] de cada bloco.
  */
-export function autoGradeStudentSubmission(params: {
+function extractQuestionAnchorsFromRawSql(rawStud: string, totalQuestions: number): RawQuestionAnchor[] {
+  if (!rawStud || totalQuestions <= 0) return [];
+  const lines = rawStud.split('\n');
+  const candidates: Array<{ questionNumber: number; anchorLine: number }> = [];
+  let inBlockComment = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+
+    if (inBlockComment) {
+      const endIdx = trimmed.indexOf('*/');
+      const inner = (endIdx !== -1 ? trimmed.slice(0, endIdx) : trimmed)
+        .replace(/^\s*\*\s?/, '')
+        .trim();
+      if (endIdx !== -1) inBlockComment = false;
+      if (inner && !ANCHOR_META_REGEX.test(inner)) {
+        const m = inner.match(ANCHOR_QUESTION_REGEX);
+        const qNum = m ? Number(m[1] || m[2]) : 0;
+        if (qNum >= 1 && qNum <= totalQuestions) {
+          candidates.push({ questionNumber: qNum, anchorLine: i + 1 });
+        }
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith('/*')) {
+      const endIdx = trimmed.indexOf('*/', 2);
+      const inner = (endIdx !== -1 ? trimmed.slice(2, endIdx) : trimmed.slice(2))
+        .replace(/^\s*\*\s?/, '')
+        .trim();
+      if (endIdx === -1) inBlockComment = true;
+      if (inner && !ANCHOR_META_REGEX.test(inner)) {
+        const m = inner.match(ANCHOR_QUESTION_REGEX);
+        const qNum = m ? Number(m[1] || m[2]) : 0;
+        if (qNum >= 1 && qNum <= totalQuestions) {
+          candidates.push({ questionNumber: qNum, anchorLine: i + 1 });
+        }
+      }
+      continue;
+    }
+
+    if (ANCHOR_SEAL_REGEX.test(trimmed) || ANCHOR_TAB_REGEX.test(trimmed) || ANCHOR_DECORATIVE_REGEX.test(trimmed)) {
+      continue;
+    }
+
+    if (trimmed.startsWith('--') || trimmed.startsWith('#') || trimmed.startsWith('//')) {
+      const cleanComment = trimmed.replace(/^\s*(?:--|#|\/\/)\s?/, '').trim();
+      if (!cleanComment || ANCHOR_META_REGEX.test(cleanComment)) continue;
+      const m = cleanComment.match(ANCHOR_QUESTION_REGEX);
+      const qNum = m ? Number(m[1] || m[2]) : 0;
+      if (qNum >= 1 && qNum <= totalQuestions) {
+        candidates.push({ questionNumber: qNum, anchorLine: i + 1 });
+      }
+    }
+  }
+
+  if (candidates.length === 0) return [];
+
+  // Extrai a maior subsequência estritamente crescente de números de questão únicos
+  const dpLen = new Array<number>(candidates.length).fill(1);
+  const prevIdx = new Array<number>(candidates.length).fill(-1);
+  let bestEnd = 0;
+
+  for (let i = 0; i < candidates.length; i++) {
+    for (let j = 0; j < i; j++) {
+      if (candidates[j].questionNumber < candidates[i].questionNumber && dpLen[j] + 1 > dpLen[i]) {
+        dpLen[i] = dpLen[j] + 1;
+        prevIdx[i] = j;
+      }
+    }
+    if (dpLen[i] >= dpLen[bestEnd]) {
+      bestEnd = i;
+    }
+  }
+
+  const ordered: Array<{ questionNumber: number; anchorLine: number }> = [];
+  for (let cur = bestEnd; cur !== -1; cur = prevIdx[cur]) {
+    ordered.push(candidates[cur]);
+  }
+  ordered.reverse();
+
+  return ordered.map((item, idx) => ({
+    questionIndex: item.questionNumber - 1,
+    questionNumber: item.questionNumber,
+    anchorLine: item.anchorLine,
+    sliceStartLine: item.anchorLine,
+    sliceEndLine: idx + 1 < ordered.length ? ordered[idx + 1].anchorLine - 1 : lines.length,
+  }));
+}
+
+const MIN_SEMANTIC_AFFINITY = 0.55;
+
+/**
+ * Calcula afinidade semântica e estrutural entre uma questão esperada do gabarito e uma instrução SQL do aluno.
+ */
+function computeStatementAffinity(
+  exp: IsolatedExecutionItem,
+  cand: IsolatedExecutionItem
+): number {
+  const expFeat = extractSqlFeatures(exp.statement);
+  const candFeat = extractSqlFeatures(cand.statement);
+
+  let score = 0;
+  const tblSim = jaccardSimilarity(expFeat.tables, candFeat.tables);
+
+  if (!exp.error && !cand.error && areResultSetsEquivalent(exp.rows, cand.rows)) {
+    if (exp.rows.length > 0) {
+      score += 4.2;
+    } else if (tblSim >= 0.3) {
+      score += 2.6;
+    }
+  }
+
+  score += tblSim * 1.8;
+
+  if (expFeat.literals.size > 0 && candFeat.literals.size > 0) {
+    score += jaccardSimilarity(expFeat.literals, candFeat.literals) * 1.5;
+  }
+
+  if (expFeat.selectItems.size > 0 && candFeat.selectItems.size > 0) {
+    score += jaccardSimilarity(expFeat.selectItems, candFeat.selectItems) * 0.9;
+  }
+
+  if (expFeat.aggregates.size > 0 && candFeat.aggregates.size > 0) {
+    score += jaccardSimilarity(expFeat.aggregates, candFeat.aggregates) * 0.6;
+  }
+
+  if (expFeat.functions.size > 0 && candFeat.functions.size > 0) {
+    score += jaccardSimilarity(expFeat.functions, candFeat.functions) * 0.5;
+  }
+
+  if (expFeat.clauses.size > 0 && candFeat.clauses.size > 0) {
+    score += jaccardSimilarity(expFeat.clauses, candFeat.clauses) * 0.4;
+  }
+
+  if (expFeat.joinCount > 0 && candFeat.joinCount > 0) {
+    score += 0.35;
+  }
+
+  if (expFeat.verb && candFeat.verb) {
+    score += expFeat.verb === candFeat.verb ? 0.35 : -0.25;
+  }
+
+  if (!exp.error && !cand.error) {
+    score += multisetRowOverlapRatio(exp.rows, cand.rows).ratio * 1.3;
+  }
+
+  return score;
+}
+
+/**
+ * Alinha monotonicamente instruções SQL do aluno às questões esperadas por Programação Dinâmica,
+ * preservando lacunas quando o aluno pulou questões sem deslocar as respostas posteriores.
+ */
+function alignStatementsSemantically(
+  expectedResults: IsolatedExecutionItem[],
+  studentResults: IsolatedExecutionItem[],
+  candidateQuestionIndices?: number[]
+): Map<number, { studentIndex: number; source: QuestionCutSource }> {
+  const targetQs =
+    candidateQuestionIndices && candidateQuestionIndices.length > 0
+      ? candidateQuestionIndices
+      : expectedResults.map((_, i) => i);
+
+  const m = targetQs.length;
+  const k = studentResults.length;
+  const resultMap = new Map<number, { studentIndex: number; source: QuestionCutSource }>();
+  if (m === 0 || k === 0) return resultMap;
+
+  const scores: number[][] = Array.from({ length: m }, (_, qi) => {
+    const exp = expectedResults[targetQs[qi]];
+    return Array.from({ length: k }, (__, si) => {
+      const aff = computeStatementAffinity(exp, studentResults[si]);
+      if (aff < MIN_SEMANTIC_AFFINITY) return -1;
+      const relQ = m > 1 ? qi / (m - 1) : 0;
+      const relS = k > 1 ? si / (k - 1) : 0;
+      return aff + 0.05 * (1 - Math.abs(relQ - relS));
+    });
+  });
+
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(k + 1).fill(0));
+  const choice: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(k + 1).fill(0));
+  // choice: 1 = match(qi-1, si-1), 2 = skip question (up), 3 = skip student stmt (left)
+
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= k; j++) {
+      let best = dp[i - 1][j];
+      let ch = 2;
+
+      if (dp[i][j - 1] > best) {
+        best = dp[i][j - 1];
+        ch = 3;
+      }
+
+      const cell = scores[i - 1][j - 1];
+      if (cell >= MIN_SEMANTIC_AFFINITY) {
+        const candScore = dp[i - 1][j - 1] + cell;
+        if (candScore >= best) {
+          best = candScore;
+          ch = 1;
+        }
+      }
+
+      dp[i][j] = best;
+      choice[i][j] = ch;
+    }
+  }
+
+  const matchedPairs: Array<{ qi: number; si: number }> = [];
+  let ci = m;
+  let cj = k;
+  while (ci > 0 && cj > 0) {
+    const ch = choice[ci][cj];
+    if (ch === 1) {
+      matchedPairs.push({ qi: ci - 1, si: cj - 1 });
+      ci--;
+      cj--;
+    } else if (ch === 2) {
+      ci--;
+    } else {
+      cj--;
+    }
+  }
+  matchedPairs.reverse();
+
+  for (const p of matchedPairs) {
+    resultMap.set(targetQs[p.qi], { studentIndex: p.si, source: 'semantic' });
+  }
+
+  // Recupera lacunas exatas 1-para-1 imprensadas entre âncoras confirmadas (ex: erro de digitação no nome da tabela)
+  const sentinels = [
+    { qi: -1, si: -1 },
+    ...matchedPairs,
+    { qi: m, si: k },
+  ];
+  for (let idx = 0; idx < sentinels.length - 1; idx++) {
+    const left = sentinels[idx];
+    const right = sentinels[idx + 1];
+    const qGap = right.qi - left.qi - 1;
+    const sGap = right.si - left.si - 1;
+    const isStrictlySandwiched = idx > 0 && idx + 1 < sentinels.length - 1;
+    const isFullExactCount = m === k;
+
+    if (qGap > 0 && qGap === sGap && (isStrictlySandwiched || isFullExactCount)) {
+      for (let step = 1; step <= qGap; step++) {
+        const qIdx = targetQs[left.qi + step];
+        const sIdx = left.si + step;
+        if (!resultMap.has(qIdx)) {
+          resultMap.set(qIdx, { studentIndex: sIdx, source: 'positional' });
+        }
+      }
+    }
+  }
+
+  return resultMap;
+}
+
+/**
+ * Avalia um bloco isolado pertencente a uma única questão (aceita 0, 1 ou múltiplas instruções no mesmo bloco
+ * sem nunca deslocar as questões seguintes).
+ */
+function evaluateQuestionSlot(params: {
+  label: string;
+  exp: IsolatedExecutionItem;
+  slotStmts: IsolatedExecutionItem[];
+  questionWeight: number;
+  strictness: AutoGradeStrictness;
+  promptText: string;
+  cut: AutoGradeQuestionCut;
+  matchNote?: string;
+}): AutoGradeQueryDetail {
+  const { label, exp, slotStmts, questionWeight, strictness, promptText, cut, matchNote } = params;
+
+  let evaluated: AutoGradeQueryDetail;
+  if (slotStmts.length === 0) {
+    evaluated = evaluateQuestionProportional(label, exp, undefined, questionWeight, undefined, strictness);
+  } else if (slotStmts.length === 1) {
+    evaluated = evaluateQuestionProportional(label, exp, slotStmts[0], questionWeight, matchNote, strictness);
+  } else {
+    const candidates = slotStmts.map((st) =>
+      evaluateQuestionProportional(label, exp, st, questionWeight, matchNote, strictness)
+    );
+    let best = candidates[0];
+    for (let i = 1; i < candidates.length; i++) {
+      const c = candidates[i];
+      if (c.passed && !best.passed) {
+        best = c;
+      } else if (c.passed === best.passed && (c.earnedPoints ?? 0) >= (best.earnedPoints ?? 0)) {
+        best = c;
+      }
+    }
+    const combinedSql = slotStmts.map((s) => s.statement).join(';\n');
+    const infoNote = `ℹ Bloco da questão contém ${slotStmts.length} instruções SQL; avaliada a melhor correspondência sem deslocar as seguintes`;
+    evaluated = {
+      ...best,
+      studentSqlClean: combinedSql,
+      breakdown: [infoNote, ...(best.breakdown || [])],
+    };
+  }
+
+  return {
+    ...evaluated,
+    ...(promptText ? { promptText } : {}),
+    sourceStartLine: cut.startLine,
+    sourceEndLine: cut.endLine,
+    cutSource: cut.source,
+  };
+}
+
+export interface AutoGradeStudentParams {
   studentSql: string;
   answerKeySql: string;
   setupDatabaseScripts: string[];
   strictness?: AutoGradeStrictness;
   gradingOrigin?: GradingOrigin;
-}): AutoGradeDetails {
+  customQuestionCuts?: AutoGradeQuestionCut[];
+  examTemplateSql?: string;
+}
+
+/**
+ * Corrige automaticamente o código SQL do aluno comparando-o com o Gabarito SQL oficial,
+ * eliminando todos os comentários de ambos antes de executar e pontuando de 0 a 100
+ * com pesos iguais por questão, cortes por questão alinhados e análise proporcional de acertos parciais.
+ */
+export function autoGradeStudentSubmission(params: AutoGradeStudentParams): AutoGradeDetails {
   const strictness: AutoGradeStrictness = params.strictness || 'normal';
   const gradingOrigin = params.gradingOrigin;
   const rawStud = filterLegacyExampleTabBlocks(params.studentSql || '');
+  const rawLines = rawStud.split('\n');
   const cleanKeySql = stripSqlComments(params.answerKeySql || '');
-  const cleanStudSql = stripSqlComments(rawStud);
 
   // Sem gabarito oficial: valida execução sem erro com escala 0–100 e pesos iguais por comando
   if (!cleanKeySql) {
-    const studRes = executeSqlScriptIsolated(params.setupDatabaseScripts, cleanStudSql);
+    const studPieces = parseExecutableStatementsWithLines(rawStud);
+    const studRes = executePreParsedStatementsIsolated(params.setupDatabaseScripts, studPieces);
     if (studRes.length === 0) {
+      const emptyCut: AutoGradeQuestionCut = {
+        questionIndex: 0,
+        questionNumber: 1,
+        label: 'Questão #1',
+        startLine: null,
+        endLine: null,
+        source: 'empty',
+      };
       return {
         totalQueries: 1,
         passedQueries: 0,
@@ -738,6 +1196,8 @@ export function autoGradeStudentSubmission(params: {
         score: 0,
         strictness,
         ...(gradingOrigin ? { gradingOrigin } : {}),
+        segmentationMode: 'semantic',
+        questionCuts: [emptyCut],
         items: [
           {
             label: 'Questão #1',
@@ -750,18 +1210,31 @@ export function autoGradeStudentSubmission(params: {
             expectedSummary: 'Instruções SQL válidas (sem gabarito vinculado)',
             actualSummary: 'Nenhum comando SQL encontrado após remoção de comentários',
             breakdown: ['✗ Nenhum comando SQL encontrado'],
+            sourceStartLine: null,
+            sourceEndLine: null,
+            cutSource: 'empty',
           },
         ],
       };
     }
 
     const weight = 100 / studRes.length;
+    const cuts: AutoGradeQuestionCut[] = [];
     const items: AutoGradeQueryDetail[] = studRes.map((r, idx) => {
       const ok = !r.error;
       const lenientPartial = !ok && strictness === 'lenient' && r.statement.trim().length >= 8;
       const earned = ok ? roundPoints(weight) : lenientPartial ? roundPoints(weight * 0.3) : 0;
-      return {
+      const cut: AutoGradeQuestionCut = {
+        questionIndex: idx,
+        questionNumber: idx + 1,
         label: `Questão #${idx + 1}`,
+        startLine: r.codeStartLine ?? null,
+        endLine: r.codeEndLine ?? null,
+        source: 'semantic',
+      };
+      cuts.push(cut);
+      return {
+        label: cut.label,
         passed: ok,
         status: ok ? 'correct' : lenientPartial ? 'partial' : 'wrong',
         maxPoints: roundPoints(weight),
@@ -779,6 +1252,9 @@ export function autoGradeStudentSubmission(params: {
             ? `⚠ Critério Leve: considerou tentativa desenvolvida mesmo com erro (${r.error})`
             : `✗ Erro: ${r.error}`,
         ],
+        sourceStartLine: cut.startLine,
+        sourceEndLine: cut.endLine,
+        cutSource: cut.source,
         ...(r.error ? { error: r.error } : {}),
       };
     });
@@ -798,13 +1274,13 @@ export function autoGradeStudentSubmission(params: {
       score: totalScore,
       strictness,
       ...(gradingOrigin ? { gradingOrigin } : {}),
+      segmentationMode: 'semantic',
+      questionCuts: cuts,
       items,
     };
   }
 
   const expectedResults = executeSqlScriptIsolated(params.setupDatabaseScripts, cleanKeySql);
-  const studentResults = executeSqlScriptIsolated(params.setupDatabaseScripts, cleanStudSql);
-
   if (expectedResults.length === 0) {
     return {
       totalQueries: 0,
@@ -814,98 +1290,243 @@ export function autoGradeStudentSubmission(params: {
       score: 0,
       strictness,
       ...(gradingOrigin ? { gradingOrigin } : {}),
+      segmentationMode: 'semantic',
+      questionCuts: [],
       items: [],
     };
   }
 
   const totalQuestions = expectedResults.length;
   const questionWeight = 100 / totalQuestions;
-  const usedStudentIndices = new Set<number>();
-
-  // 1ª passada: tenta pareamento direto por índice ou por equivalência exata de resultado
-  const pairedStudentIndex: Array<number | undefined> = expectedResults.map((exp, idx) => {
-    const direct = studentResults[idx];
-    if (
-      direct &&
-      !usedStudentIndices.has(idx) &&
-      !exp.error &&
-      !direct.error &&
-      areResultSetsEquivalent(exp.rows, direct.rows)
-    ) {
-      usedStudentIndices.add(idx);
-      return idx;
-    }
-
-    const matchIdx = studentResults.findIndex(
-      (cand, cIdx) =>
-        !usedStudentIndices.has(cIdx) &&
-        !exp.error &&
-        !cand.error &&
-        areResultSetsEquivalent(exp.rows, cand.rows)
-    );
-    if (matchIdx !== -1) {
-      usedStudentIndices.add(matchIdx);
-      return matchIdx;
-    }
-
-    return undefined;
-  });
-
-  // 2ª passada: para questões sem match exato, usa o índice posicional (se livre) ou o melhor candidato estrutural restante
-  expectedResults.forEach((exp, idx) => {
-    if (pairedStudentIndex[idx] !== undefined) return;
-    if (studentResults[idx] && !usedStudentIndices.has(idx)) {
-      usedStudentIndices.add(idx);
-      pairedStudentIndex[idx] = idx;
-      return;
-    }
-
-    // Busca candidato restante com maior afinidade de tabelas/verbo (caso aluno tenha pulado uma questão)
-    const expFeat = extractSqlFeatures(exp.statement);
-    let bestIdx: number | undefined;
-    let bestAffinity = -1;
-    studentResults.forEach((cand, cIdx) => {
-      if (usedStudentIndices.has(cIdx)) return;
-      const candFeat = extractSqlFeatures(cand.statement);
-      const tblScore = jaccardSimilarity(expFeat.tables, candFeat.tables);
-      const verbScore = expFeat.verb === candFeat.verb ? 0.3 : 0;
-      const affinity = tblScore + verbScore;
-      if (affinity > bestAffinity) {
-        bestAffinity = affinity;
-        bestIdx = cIdx;
-      }
-    });
-
-    if (bestIdx !== undefined && bestAffinity > 0.2) {
-      usedStudentIndices.add(bestIdx);
-      pairedStudentIndex[idx] = bestIdx;
-    }
-  });
-
   const extractedPrompts = extractExamQuestionPrompts({
     totalQuestions,
-    answerKeySql: params.answerKeySql,
+    answerKeySql: params.examTemplateSql
+      ? `${params.answerKeySql || ''}\n${params.examTemplateSql}`
+      : params.answerKeySql,
     studentSql: rawStud,
   });
 
-  const items: AutoGradeQueryDetail[] = expectedResults.map((exp, idx) => {
-    const mappedIdx = pairedStudentIndex[idx];
-    const act = mappedIdx !== undefined ? studentResults[mappedIdx] : undefined;
-    const matchNote =
-      mappedIdx !== undefined && mappedIdx !== idx
-        ? `pareado com instrução #${mappedIdx + 1}`
-        : undefined;
+  // Estrutura por questão após segmentação
+  const slotPiecesByQuestion: ParsedSqlPiece[][] = Array.from({ length: totalQuestions }, () => []);
+  const questionCuts: AutoGradeQuestionCut[] = Array.from({ length: totalQuestions }, (_, idx) => ({
+    questionIndex: idx,
+    questionNumber: idx + 1,
+    label: `Questão #${idx + 1}`,
+    startLine: null,
+    endLine: null,
+    source: 'empty' as QuestionCutSource,
+  }));
+  const matchNotes: Array<string | undefined> = new Array(totalQuestions).fill(undefined);
+  let segmentationMode: 'manual' | 'anchor' | 'semantic' | 'hybrid' = 'semantic';
+  let hasManualCuts = false;
 
-    const evaluated = evaluateQuestionProportional(
-      `Questão #${idx + 1}`,
-      exp,
-      act,
-      questionWeight,
-      matchNote,
-      strictness
-    );
+  const hasValidCustomCuts =
+    Array.isArray(params.customQuestionCuts) && params.customQuestionCuts.length > 0;
+
+  if (hasValidCustomCuts) {
+    // MODO A: Cortes manuais definidos pelo professor
+    segmentationMode = 'manual';
+    hasManualCuts = true;
+    const cutByQ = new Map<number, AutoGradeQuestionCut>();
+    for (const c of params.customQuestionCuts!) {
+      cutByQ.set(c.questionIndex, c);
+    }
+
+    for (let qIdx = 0; qIdx < totalQuestions; qIdx++) {
+      const manualCut = cutByQ.get(qIdx);
+      if (manualCut && manualCut.startLine && manualCut.endLine) {
+        const sLine = Math.max(1, Math.min(rawLines.length, manualCut.startLine));
+        const eLine = Math.max(sLine, Math.min(rawLines.length, manualCut.endLine));
+        const sliceText = rawLines.slice(sLine - 1, eLine).join('\n');
+        const parsed = parseExecutableStatementsWithLines(sliceText).map((p) => ({
+          ...p,
+          codeStartLine: p.codeStartLine !== undefined ? p.codeStartLine + sLine - 1 : sLine,
+          codeEndLine: p.codeEndLine !== undefined ? p.codeEndLine + sLine - 1 : eLine,
+        }));
+        slotPiecesByQuestion[qIdx] = parsed;
+        questionCuts[qIdx] = {
+          questionIndex: qIdx,
+          questionNumber: qIdx + 1,
+          label: `Questão #${qIdx + 1}`,
+          startLine: sLine,
+          endLine: eLine,
+          source: 'manual',
+        };
+      } else {
+        questionCuts[qIdx] = {
+          questionIndex: qIdx,
+          questionNumber: qIdx + 1,
+          label: `Questão #${qIdx + 1}`,
+          startLine: null,
+          endLine: null,
+          source: 'manual',
+        };
+      }
+    }
+  } else {
+    const anchors = extractQuestionAnchorsFromRawSql(rawStud, totalQuestions);
+    const anchoredPieces = new Map<number, ParsedSqlPiece[]>();
+
+    for (const a of anchors) {
+      const sliceText = rawLines.slice(a.sliceStartLine - 1, a.sliceEndLine).join('\n');
+      const parsed = parseExecutableStatementsWithLines(sliceText).map((p) => ({
+        ...p,
+        codeStartLine:
+          p.codeStartLine !== undefined ? p.codeStartLine + a.sliceStartLine - 1 : a.sliceStartLine,
+        codeEndLine:
+          p.codeEndLine !== undefined ? p.codeEndLine + a.sliceStartLine - 1 : a.sliceEndLine,
+      }));
+      anchoredPieces.set(a.questionIndex, parsed);
+    }
+
+    const lastAnchor = anchors.length > 0 ? anchors[anchors.length - 1] : null;
+    const lastSlotCount = lastAnchor ? (anchoredPieces.get(lastAnchor.questionIndex)?.length ?? 0) : 0;
+    const nonLastPopulatedCount = anchors.filter(
+      (a) => a !== lastAnchor && (anchoredPieces.get(a.questionIndex)?.length ?? 0) > 0
+    ).length;
+
+    const isPureBottomWriter =
+      anchors.length >= Math.max(2, Math.ceil(totalQuestions * 0.4)) &&
+      nonLastPopulatedCount === 0 &&
+      lastSlotCount >= 2;
+
+    if (anchors.length > 0 && !isPureBottomWriter) {
+      // MODO B: Segmentação guiada pelos marcadores de questão (-- 1., -- 2., ...)
+      segmentationMode = 'anchor';
+
+      // Verifica padrão híbrido: aluno deixou >= 2 blocos vazios antes do último marcador e concentrou >= 3 instruções no fim
+      const emptyBeforeLast = anchors.filter(
+        (a) => a !== lastAnchor && (anchoredPieces.get(a.questionIndex)?.length ?? 0) === 0
+      );
+      const isTrailingDumpHybrid =
+        Boolean(lastAnchor) && emptyBeforeLast.length >= 2 && lastSlotCount >= 3;
+
+      if (isTrailingDumpHybrid && lastAnchor) {
+        segmentationMode = 'hybrid';
+        for (const a of anchors) {
+          if (a === lastAnchor) continue;
+          const pieces = anchoredPieces.get(a.questionIndex) || [];
+          if (pieces.length > 0) {
+            slotPiecesByQuestion[a.questionIndex] = pieces;
+            questionCuts[a.questionIndex] = {
+              questionIndex: a.questionIndex,
+              questionNumber: a.questionNumber,
+              label: `Questão #${a.questionNumber}`,
+              startLine: pieces[0].codeStartLine ?? a.sliceStartLine,
+              endLine: pieces[pieces.length - 1].codeEndLine ?? a.sliceEndLine,
+              source: 'anchor',
+            };
+          }
+        }
+        const trailingPieces = anchoredPieces.get(lastAnchor.questionIndex) || [];
+        const populatedIndices = new Set(
+          anchors
+            .filter((a) => a !== lastAnchor && (anchoredPieces.get(a.questionIndex)?.length ?? 0) > 0)
+            .map((a) => a.questionIndex)
+        );
+        const remainingQs = expectedResults
+          .map((_, idx) => idx)
+          .filter((idx) => !populatedIndices.has(idx));
+        const trailingExec = executePreParsedStatementsIsolated(
+          params.setupDatabaseScripts,
+          trailingPieces
+        );
+        const aligned = alignStatementsSemantically(expectedResults, trailingExec, remainingQs);
+        aligned.forEach((mapping, qIdx) => {
+          const piece = trailingPieces[mapping.studentIndex];
+          if (!piece) return;
+          slotPiecesByQuestion[qIdx] = [piece];
+          questionCuts[qIdx] = {
+            questionIndex: qIdx,
+            questionNumber: qIdx + 1,
+            label: `Questão #${qIdx + 1}`,
+            startLine: piece.codeStartLine ?? null,
+            endLine: piece.codeEndLine ?? null,
+            source: 'bottom',
+          };
+          matchNotes[qIdx] = `bloco final alinhado semanticamente (L${piece.codeStartLine ?? '?'})`;
+        });
+      } else {
+        for (const a of anchors) {
+          const pieces = anchoredPieces.get(a.questionIndex) || [];
+          if (pieces.length > 0) {
+            slotPiecesByQuestion[a.questionIndex] = pieces;
+            questionCuts[a.questionIndex] = {
+              questionIndex: a.questionIndex,
+              questionNumber: a.questionNumber,
+              label: `Questão #${a.questionNumber}`,
+              startLine: pieces[0].codeStartLine ?? a.sliceStartLine,
+              endLine: pieces[pieces.length - 1].codeEndLine ?? a.sliceEndLine,
+              source: 'anchor',
+            };
+          }
+        }
+      }
+    } else {
+      // MODO C: Sem marcadores úteis ou aluno escreveu todas as respostas ao final (Bottom-writer)
+      segmentationMode = 'semantic';
+      const sourceForParsing =
+        isPureBottomWriter && lastAnchor
+          ? rawLines
+              .map((ln, idx) => (idx + 1 >= lastAnchor.sliceStartLine ? ln : ''))
+              .join('\n')
+          : rawStud;
+      const unanchoredPieces = parseExecutableStatementsWithLines(sourceForParsing);
+      const unanchoredExec = executePreParsedStatementsIsolated(
+        params.setupDatabaseScripts,
+        unanchoredPieces
+      );
+      const aligned = alignStatementsSemantically(expectedResults, unanchoredExec);
+      const cutSourceUsed: QuestionCutSource = isPureBottomWriter ? 'bottom' : 'semantic';
+
+      aligned.forEach((mapping, qIdx) => {
+        const piece = unanchoredPieces[mapping.studentIndex];
+        if (!piece) return;
+        slotPiecesByQuestion[qIdx] = [piece];
+        questionCuts[qIdx] = {
+          questionIndex: qIdx,
+          questionNumber: qIdx + 1,
+          label: `Questão #${qIdx + 1}`,
+          startLine: piece.codeStartLine ?? null,
+          endLine: piece.codeEndLine ?? null,
+          source: mapping.source === 'positional' && !isPureBottomWriter ? 'positional' : cutSourceUsed,
+        };
+        if (mapping.studentIndex !== qIdx) {
+          matchNotes[qIdx] = `pareado com instrução #${mapping.studentIndex + 1}`;
+        }
+      });
+    }
+  }
+
+  // Executa todas as instruções selecionadas em uma única sessão AlaSQL respeitando a ordem das questões
+  const orderedPieces: ParsedSqlPiece[] = [];
+  const sliceRanges: Array<{ start: number; end: number }> = [];
+  for (let qIdx = 0; qIdx < totalQuestions; qIdx++) {
+    const pieces = slotPiecesByQuestion[qIdx];
+    const start = orderedPieces.length;
+    orderedPieces.push(...pieces);
+    sliceRanges.push({ start, end: orderedPieces.length });
+  }
+
+  const executedAll =
+    orderedPieces.length > 0
+      ? executePreParsedStatementsIsolated(params.setupDatabaseScripts, orderedPieces)
+      : [];
+
+  const items: AutoGradeQueryDetail[] = expectedResults.map((exp, idx) => {
+    const range = sliceRanges[idx];
+    const slotStmts = executedAll.slice(range.start, range.end);
     const promptText = (extractedPrompts[idx] || '').trim();
-    return promptText ? { ...evaluated, promptText } : evaluated;
+    return evaluateQuestionSlot({
+      label: `Questão #${idx + 1}`,
+      exp,
+      slotStmts,
+      questionWeight,
+      strictness,
+      promptText,
+      cut: questionCuts[idx],
+      matchNote: matchNotes[idx],
+    });
   });
 
   const passedQueries = items.filter((i) => i.status === 'correct' || i.passed).length;
@@ -925,6 +1546,25 @@ export function autoGradeStudentSubmission(params: {
     score,
     strictness,
     ...(gradingOrigin ? { gradingOrigin } : {}),
+    questionCuts,
+    segmentationMode,
+    hasManualCuts,
     items,
   };
+}
+
+/**
+ * Calcula previamente os cortes automáticos e a prévia de correção de uma entrega sem alterar o banco.
+ */
+export function previewSubmissionQuestionCuts(params: {
+  studentSql: string;
+  answerKeySql: string;
+  setupDatabaseScripts: string[];
+  strictness?: AutoGradeStrictness;
+  examTemplateSql?: string;
+}): AutoGradeDetails {
+  return autoGradeStudentSubmission({
+    ...params,
+    gradingOrigin: 'individual',
+  });
 }

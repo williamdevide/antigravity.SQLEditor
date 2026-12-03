@@ -299,6 +299,17 @@ export interface ExamSessionItem {
   updatedAt: string;
 }
 
+export type QuestionCutSource = 'manual' | 'anchor' | 'semantic' | 'bottom' | 'positional' | 'empty';
+
+export interface AutoGradeQuestionCut {
+  questionIndex: number; // Índice 0-based da questão
+  questionNumber: number; // Número 1-based da questão
+  label: string;
+  startLine: number | null; // Linha inicial 1-based inclusiva no texto original
+  endLine: number | null;   // Linha final 1-based inclusiva no texto original
+  source: QuestionCutSource;
+}
+
 export interface AutoGradeQueryDetail {
   label: string;
   promptText?: string;
@@ -313,6 +324,9 @@ export interface AutoGradeQueryDetail {
   actualSummary: string;
   breakdown?: string[];
   error?: string;
+  sourceStartLine?: number | null;
+  sourceEndLine?: number | null;
+  cutSource?: QuestionCutSource;
 }
 
 export type AutoGradeStrictness = 'lenient' | 'normal' | 'strict';
@@ -326,6 +340,9 @@ export interface AutoGradeDetails {
   score: number; // 0 a 100
   strictness?: AutoGradeStrictness;
   gradingOrigin?: GradingOrigin;
+  questionCuts?: AutoGradeQuestionCut[];
+  segmentationMode?: 'manual' | 'anchor' | 'semantic' | 'hybrid';
+  hasManualCuts?: boolean;
   items: AutoGradeQueryDetail[];
 }
 
