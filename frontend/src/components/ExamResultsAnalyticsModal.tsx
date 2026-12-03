@@ -778,109 +778,216 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
               </div>
 
               {/* Gráfico 4: Rendimento Individual por Aluno */}
-              <div className="p-4 rounded-2xl bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-                    <span className="material-symbols-outlined text-[16px] text-amber-400">
-                      person_analytics
-                    </span>
-                    <span>Rendimento Individual por Aluno (Linha de Corte: 60 pts)</span>
-                  </h4>
-                  <div className="inline-flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-0.5 gap-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setStudentSortMode('alpha')}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
-                        studentSortMode === 'alpha'
-                          ? 'bg-purple-600 text-white shadow'
-                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                      }`}
-                    >
-                      Ordem Alfabética (A–Z)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setStudentSortMode('ranking')}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
-                        studentSortMode === 'ranking'
-                          ? 'bg-amber-500 text-slate-950 shadow'
-                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                      }`}
-                    >
-                      Ranking (Maior → Menor)
-                    </button>
-                  </div>
-                </div>
-                <div className="space-y-2">
-                  {sortedAllRows.map((row, idx) => {
-                    const score = row.totalScore ?? 0;
-                    const tier = getGradeColorTier(score);
-                    const barColor = !row.delivered
-                      ? '#52525b'
-                      : !row.graded
-                      ? '#f59e0b'
-                      : tier === 'high'
-                      ? '#10b981'
-                      : tier === 'medium'
-                      ? '#f59e0b'
-                      : '#ef4444';
-                    const scoreTextColorClass =
-                      tier === 'high'
-                        ? 'text-emerald-400'
-                        : tier === 'medium'
-                        ? 'text-amber-300'
-                        : 'text-rose-400';
-                    return (
-                      <div key={row.studentUid} className="grid grid-cols-12 items-center gap-2 text-xs">
-                        <div className="col-span-4 sm:col-span-3 truncate font-medium text-[var(--text-primary)] flex items-center gap-1.5">
-                          {studentSortMode === 'ranking' && (
-                            <span
-                              className={`inline-flex items-center justify-center min-w-[26px] px-1 py-0.5 rounded text-[10px] font-black shrink-0 ${
-                                row.delivered && row.graded && idx === 0
-                                  ? 'bg-amber-400/20 text-amber-300 border border-amber-400/40'
-                                  : row.delivered && row.graded && idx === 1
-                                  ? 'bg-slate-400/20 text-slate-200 border border-slate-400/40'
-                                  : row.delivered && row.graded && idx === 2
-                                  ? 'bg-orange-500/20 text-orange-300 border border-orange-500/40'
-                                  : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-color)]'
-                              }`}
-                            >
-                              #{idx + 1}
-                            </span>
-                          )}
-                          <span className="truncate">{row.studentName}</span>
-                        </div>
-                        <div className="col-span-6 sm:col-span-7 relative h-4 rounded-full bg-[var(--bg-surface)] border border-[var(--border-color)] overflow-hidden">
-                          {/* Linha de corte 60% */}
-                          <div
-                            className="exam-cutoff-line absolute top-0 bottom-0 w-px z-10"
-                            style={{ left: '60%' }}
-                            title="Nota de corte: 60 pts"
-                          />
-                          <div
-                            className="h-full rounded-full transition-all duration-300"
-                            style={{
-                              width: `${row.graded ? Math.min(100, Math.max(2, score)) : 0}%`,
-                              backgroundColor: barColor,
-                            }}
-                          />
-                        </div>
-                        <div className="col-span-2 text-right font-mono font-bold text-[11px] whitespace-nowrap">
-                          {!row.delivered ? (
-                            <span className="text-[var(--text-muted)]">N/E</span>
-                          ) : !row.graded ? (
-                            <span className="text-amber-300">Pendente</span>
-                          ) : (
-                            <span className={scoreTextColorClass}>
-                              {score.toFixed(1)} pts
-                            </span>
-                          )}
-                        </div>
+              {(() => {
+                const hasClassAverage = analytics.classSummary.gradedCount > 0;
+                const classAvgScore = Math.max(0, Math.min(100, analytics.classSummary.averageScore));
+                const referenceLines = [
+                  {
+                    id: 'ref-30',
+                    value: 30,
+                    shortLabel: '30',
+                    legendLabel: '30 pts (Crítico)',
+                    lineClass: 'border-l border-dashed border-rose-500/80',
+                    swatchClass: 'border-t-2 border-dashed border-rose-500',
+                    textClass: 'text-rose-500',
+                  },
+                  {
+                    id: 'ref-50',
+                    value: 50,
+                    shortLabel: '50',
+                    legendLabel: '50 pts (Atenção)',
+                    lineClass: 'border-l border-dashed border-amber-500/85',
+                    swatchClass: 'border-t-2 border-dashed border-amber-500',
+                    textClass: 'text-amber-500',
+                  },
+                  {
+                    id: 'ref-70',
+                    value: 70,
+                    shortLabel: '70',
+                    legendLabel: '70 pts (Bom)',
+                    lineClass: 'border-l border-dashed border-emerald-500/80',
+                    swatchClass: 'border-t-2 border-dashed border-emerald-500',
+                    textClass: 'text-emerald-500',
+                  },
+                ];
+
+                return (
+                  <div className="p-4 rounded-2xl bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[16px] text-amber-400">
+                          person_analytics
+                        </span>
+                        <span>Rendimento Individual por Aluno</span>
+                      </h4>
+                      <div className="inline-flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-0.5 gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setStudentSortMode('alpha')}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                            studentSortMode === 'alpha'
+                              ? 'bg-purple-600 text-white shadow'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          Ordem Alfabética (A–Z)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStudentSortMode('ranking')}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                            studentSortMode === 'ranking'
+                              ? 'bg-amber-500 text-slate-950 shadow'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          Ranking (Maior → Menor)
+                        </button>
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
+                    </div>
+
+                    {/* Legenda das 4 linhas verticais pontilhadas de referência */}
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-color)] text-[11px]">
+                      <span className="font-bold text-[var(--text-secondary)] uppercase text-[10px]">
+                        Linhas de Referência:
+                      </span>
+                      {referenceLines.map((ref) => (
+                        <span key={ref.id} className="inline-flex items-center gap-1.5 font-semibold">
+                          <span className={`inline-block w-4 h-0 ${ref.swatchClass}`} />
+                          <span className={ref.textClass}>{ref.legendLabel}</span>
+                        </span>
+                      ))}
+                      <span className="inline-flex items-center gap-1.5 font-bold">
+                        <span className="inline-block w-4 h-0 border-t-[3px] border-dashed border-sky-500" />
+                        <span className="text-sky-500">
+                          Média da Sala:{' '}
+                          {hasClassAverage ? `${classAvgScore.toFixed(1)} pts` : 'Sem notas'}
+                        </span>
+                      </span>
+                    </div>
+
+                    {/* Cabeçalho alinhado da escala com rótulos nas 4 linhas verticais */}
+                    <div className="grid grid-cols-12 items-end gap-2 text-[10px] font-mono pt-1">
+                      <div className="col-span-4 sm:col-span-3 font-sans font-bold text-[var(--text-muted)] uppercase pb-0.5">
+                        Aluno
+                      </div>
+                      <div className="col-span-6 sm:col-span-7 relative h-10 border-b border-[var(--border-color)]">
+                        {hasClassAverage && (
+                          <div
+                            className="absolute top-0 -translate-x-1/2 whitespace-nowrap px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-sky-500 font-bold text-[9.5px] leading-none"
+                            style={{ left: `clamp(8%, ${classAvgScore}%, 92%)` }}
+                            title={`Média real da turma: ${classAvgScore.toFixed(1)} pts`}
+                          >
+                            Média {classAvgScore.toFixed(1)}
+                          </div>
+                        )}
+                        <span className="absolute bottom-0.5 left-0 text-[var(--text-muted)]">0</span>
+                        {referenceLines.map((ref) => (
+                          <span
+                            key={`lbl-${ref.id}`}
+                            className={`absolute bottom-0.5 -translate-x-1/2 font-bold ${ref.textClass}`}
+                            style={{ left: `${ref.value}%` }}
+                          >
+                            {ref.shortLabel}
+                          </span>
+                        ))}
+                        <span className="absolute bottom-0.5 right-0 text-[var(--text-muted)]">100</span>
+                      </div>
+                      <div className="col-span-2 text-right font-sans font-bold text-[var(--text-muted)] uppercase pb-0.5">
+                        Nota
+                      </div>
+                    </div>
+
+                    {/* Barras + sobreposição contínua das 4 linhas verticais pontilhadas */}
+                    <div className="relative space-y-2">
+                      <div
+                        className="pointer-events-none absolute inset-0 grid grid-cols-12 gap-2 z-20"
+                        aria-hidden="true"
+                      >
+                        <div className="col-span-4 sm:col-span-3" />
+                        <div className="col-span-6 sm:col-span-7 relative">
+                          {referenceLines.map((ref) => (
+                            <div
+                              key={`line-${ref.id}`}
+                              className={`absolute top-0 bottom-0 w-0 ${ref.lineClass}`}
+                              style={{ left: `${ref.value}%` }}
+                            />
+                          ))}
+                          {hasClassAverage && (
+                            <div
+                              className="absolute top-0 bottom-0 w-0 border-l-2 border-dashed border-sky-500"
+                              style={{ left: `${classAvgScore}%` }}
+                            />
+                          )}
+                        </div>
+                        <div className="col-span-2" />
+                      </div>
+
+                      {sortedAllRows.map((row, idx) => {
+                        const score = row.totalScore ?? 0;
+                        const tier = getGradeColorTier(score);
+                        const barColor = !row.delivered
+                          ? '#52525b'
+                          : !row.graded
+                          ? '#f59e0b'
+                          : tier === 'high'
+                          ? '#10b981'
+                          : tier === 'medium'
+                          ? '#f59e0b'
+                          : '#ef4444';
+                        const scoreTextColorClass =
+                          tier === 'high'
+                            ? 'text-emerald-400'
+                            : tier === 'medium'
+                            ? 'text-amber-300'
+                            : 'text-rose-400';
+                        return (
+                          <div key={row.studentUid} className="grid grid-cols-12 items-center gap-2 text-xs relative z-10">
+                            <div className="col-span-4 sm:col-span-3 truncate font-medium text-[var(--text-primary)] flex items-center gap-1.5">
+                              {studentSortMode === 'ranking' && (
+                                <span
+                                  className={`inline-flex items-center justify-center min-w-[26px] px-1 py-0.5 rounded text-[10px] font-black shrink-0 ${
+                                    row.delivered && row.graded && idx === 0
+                                      ? 'bg-amber-400/20 text-amber-300 border border-amber-400/40'
+                                      : row.delivered && row.graded && idx === 1
+                                      ? 'bg-slate-400/20 text-slate-200 border border-slate-400/40'
+                                      : row.delivered && row.graded && idx === 2
+                                      ? 'bg-orange-500/20 text-orange-300 border border-orange-500/40'
+                                      : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-color)]'
+                                  }`}
+                                >
+                                  #{idx + 1}
+                                </span>
+                              )}
+                              <span className="truncate">{row.studentName}</span>
+                            </div>
+                            <div className="col-span-6 sm:col-span-7 relative h-4 rounded-full bg-[var(--bg-surface)] border border-[var(--border-color)] overflow-hidden">
+                              <div
+                                className="h-full rounded-full transition-all duration-300"
+                                style={{
+                                  width: `${row.graded ? Math.min(100, Math.max(2, score)) : 0}%`,
+                                  backgroundColor: barColor,
+                                }}
+                              />
+                            </div>
+                            <div className="col-span-2 text-right font-mono font-bold text-[11px] whitespace-nowrap">
+                              {!row.delivered ? (
+                                <span className="text-[var(--text-muted)]">N/E</span>
+                              ) : !row.graded ? (
+                                <span className="text-amber-300">Pendente</span>
+                              ) : (
+                                <span className={scoreTextColorClass}>
+                                  {score.toFixed(1)} pts
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 

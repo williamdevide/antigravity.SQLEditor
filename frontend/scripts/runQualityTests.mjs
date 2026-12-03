@@ -1948,6 +1948,21 @@ await runTest('18.3 sortStudentResultRows ordena Alfabética vs Ranking e telas 
   assert.ok(plagiarismSrc.includes('Somente Respostas SQL') && plagiarismSrc.includes('Arquivo Completo'));
 });
 
+await runTest('18.4 Gráfico de Rendimento Individual exibe 4 linhas pontilhadas (30, 50, 70 e Média da Sala) com legenda e rótulos', () => {
+  const analyticsSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/ExamResultsAnalyticsModal.tsx'),
+    'utf8'
+  );
+  assert.equal(analyticsSrc.includes('Linha de Corte: 60 pts'), false);
+  assert.ok(analyticsSrc.includes('30 pts (Crítico)'));
+  assert.ok(analyticsSrc.includes('50 pts (Atenção)'));
+  assert.ok(analyticsSrc.includes('70 pts (Bom)'));
+  assert.ok(analyticsSrc.includes('Média da Sala:'));
+  assert.ok(analyticsSrc.includes('analytics.classSummary.averageScore'));
+  assert.ok(analyticsSrc.includes('Linhas de Referência:'));
+  assert.ok(analyticsSrc.includes('border-dashed'));
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

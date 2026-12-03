@@ -4888,3 +4888,19 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
 **Ações Executadas:**
 1. Registrado o `Prompt 74` em `documentation/promptHistory.md`.
 2. Executado `git add`, `git commit` e `git push` das alterações de correção do editor de cortes, detector dual de plágio e ordenação Alfabética/Ranking para `origin/main`.
+
+---
+
+### Prompt 75
+> `/grill-me /goal nesse grafico, vi que esta aparecendo uma linha pontilhada vertical marcando a média da sala, faça aparecer mais 3 linhas (de 30 pts, de 50 pts, de 70 pts. e deixe legenda nessas 4 linhas`
+
+**Decisões `/grill-me` aprovadas:**
+- **4 Linhas de Referência:** `30 pts`, `50 pts`, `70 pts` e **Média Real da Sala** dinâmica (substituindo a antiga linha fixa de `60 pts`).
+- **Visualização e Legendas:** Linhas verticais pontilhadas contínuas cruzando todas as barras + rótulos no topo alinhados (`0`, `30`, `50`, `70`, `100` na base da escala e pílula `Média XX.X` acima para evitar colisões) + barra de legenda colorida no cabeçalho do card.
+
+**Ações Executadas:**
+1. **`frontend/src/components/ExamResultsAnalyticsModal.tsx`:**
+   - Adicionada barra de legenda explícita para as 4 linhas (`30 pts (Crítico)`, `50 pts (Atenção)`, `70 pts (Bom)` e `Média da Sala: XX.X pts`).
+   - Adicionado cabeçalho de escala em dois níveis alinhado pixel a pixel com as barras e overlay contínuo com as 4 linhas verticais pontilhadas.
+2. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionado teste `18.4` validando as 4 linhas de referência, legenda e média dinâmica (`64/64` aprovados e `tsc -b && vite build` concluído sem erros).
