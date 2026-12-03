@@ -32,6 +32,7 @@ import {
   computeStudentExamProgress,
   countExpectedExamQuestions,
 } from './utils/examProgress';
+import { sealExamSqlBackup } from './utils/examBackupSeal';
 import { LandingPageView } from './components/LandingPageView';
 import { ContextMenu } from './components/ContextMenu';
 import { dbEngine, type DatabaseLoadProgress } from './services/dbEngine';
@@ -1422,8 +1423,9 @@ export const App: React.FC = () => {
         } catch (_) {}
       }
 
-      // Evita refetch redundante e elimina qualquer possibilidade de loop infinito de leituras no Firestore
-      const snapshotKey = `${classData.updatedAt || ''}|${rawClassMode}|${classData.activeExamSessionId || ''}|${(classData.examAutoOpenScriptIds || []).join(',')}`;
+      // Evita refetch redundante e elimina qualquer possibilidade de loop infinito de leituras no Firestore.
+      // Mudanças em tempo/prazo (updatedAt) atualizam apenas activeClassItem sem afetar scripts nem recarregar a prova.
+      const snapshotKey = `${rawClassMode}|${classData.activeExamSessionId || ''}|${(classData.examAutoOpenScriptIds || []).join(',')}`;
       let latestClassScripts = rawClassScriptsRef.current;
       const needsClassScriptsFetch =
         lastFetchedClassIdRef.current !== classId ||
@@ -2717,33 +2719,25 @@ export const App: React.FC = () => {
         });
       } catch (err: any) {
       console.error('[handleDeliverExam Error]', err);
-      // Fallback automático offline: baixa arquivo .sql com identificação e respostas completas
+      // Fallback automático offline: baixa arquivo .sql autenticado com selo criptográfico e respostas completas
       try {
-        const nowIso = new Date().toISOString();
-        const safeFileStudent = resolvedStudentName
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-+|-+$/g, '') || 'aluno';
-        const stamp = nowIso.replace(/[:.]/g, '-').slice(0, 19);
-        const contingencyHeader = [
-          `-- ==============================================================`,
-          `-- ENTREGA DE CONTINGÊNCIA OFFLINE - SQLEditor SENAI`,
-          `-- Aluno: ${resolvedStudentName} (${resolvedStudentEmail})`,
-          `-- Turma: ${resolvedClassName}`,
-          `-- Avaliação: ${resolvedExamTitle}`,
-          `-- Data/Hora Local: ${new Date().toLocaleString('pt-BR')} (${nowIso})`,
-          `-- ==============================================================`,
-          ``,
-        ].join('\n');
-        const blob = new Blob([contingencyHeader + combinedContent], {
+        const sealed = await sealExamSqlBackup({
+          uid: user.uid,
+          studentName: resolvedStudentName,
+          studentEmail: resolvedStudentEmail,
+          classId: userProfile.classId,
+          className: resolvedClassName,
+          examSessionId: latestClass?.activeExamSessionId || null,
+          examLabel: resolvedExamTitle,
+          sqlContent: combinedContent,
+        });
+        const blob = new Blob([sealed.sealedSql], {
           type: 'text/sql;charset=utf-8;',
         });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.download = `ENTREGA_CONTINGENCIA_${safeFileStudent}_${stamp}.sql`;
+        link.download = `ENTREGA_CONTINGENCIA_${sealed.fileName}`;
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
@@ -2754,13 +2748,80 @@ export const App: React.FC = () => {
 
       alert(
         `Não foi possível enviar para a nuvem agora (${err?.message || 'Erro inesperado'}).\n\n` +
-          'Para sua segurança, uma cópia de segurança (.sql) foi baixada automaticamente no seu computador e suas respostas continuam intactas na tela.\n\n' +
-          'Aguarde alguns instantes e clique novamente em "Entregar Avaliação" (ou envie o arquivo baixado ao professor se solicitado).'
+          'Para sua segurança, um arquivo .sql autenticado foi baixado automaticamente no seu computador e suas respostas continuam intactas na tela.\n\n' +
+          'Aguarde alguns instantes e clique novamente em "Entregar Avaliação" (ou entregue o arquivo baixado ao professor).'
       );
     } finally {
       setIsExecuting(false);
     }
   }, [user, userProfile, activeClassName, getExamCompletedStorageKey, exitExamModeToNormal]);
+
+  // Salvar e Exportar Backup Autenticado (.sql) manualmente durante o Modo Avaliação
+  const handleExportExamBackup = useCallback(async () => {
+    if (!user || !userProfile || !userProfile.classId) return;
+    const latestClass = activeClassItemRef.current;
+    const resolvedClassName = latestClass?.name || activeClassName || 'Turma';
+    const resolvedExamTitle =
+      latestClass?.activeExamSessionLabel ||
+      (resolvedClassName ? `Avaliação ${resolvedClassName}` : 'Avaliação SQL');
+    const resolvedStudentName = userProfile.displayName || user.displayName || 'Aluno';
+    const resolvedStudentEmail = userProfile.email || user.email || '';
+
+    const currentTabs = tabsRef.current;
+    const currentTabId = activeTabIdRef.current;
+    const liveEditorValue = editorRef.current ? editorRef.current.getValue() : null;
+    const officialExamTabs = currentTabs.filter((t) => t.isProtectedExamTab);
+    const tabsToSave = officialExamTabs.length > 0 ? officialExamTabs : currentTabs;
+
+    const combinedContent = tabsToSave
+      .map((t) => {
+        const tabContent =
+          t.id === currentTabId && typeof liveEditorValue === 'string'
+            ? liveEditorValue
+            : t.content || '';
+        return `-- === ABA: ${t.title} ===\n${tabContent}\n`;
+      })
+      .join('\n\n');
+
+    try {
+      localStorage.setItem(
+        `sqleditor_last_exam_submission_backup_${user.uid}`,
+        JSON.stringify({
+          savedAt: new Date().toISOString(),
+          classId: userProfile.classId,
+          className: resolvedClassName,
+          examTitle: resolvedExamTitle,
+          studentName: resolvedStudentName,
+          studentEmail: resolvedStudentEmail,
+          content: combinedContent,
+        })
+      );
+    } catch (_) {}
+
+    try {
+      const sealed = await sealExamSqlBackup({
+        uid: user.uid,
+        studentName: resolvedStudentName,
+        studentEmail: resolvedStudentEmail,
+        classId: userProfile.classId,
+        className: resolvedClassName,
+        examSessionId: latestClass?.activeExamSessionId || null,
+        examLabel: resolvedExamTitle,
+        sqlContent: combinedContent,
+      });
+      const blob = new Blob([sealed.sealedSql], { type: 'text/sql;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = sealed.fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      alert('Falha ao gerar backup .sql autenticado: ' + (err?.message || 'Erro'));
+    }
+  }, [user, userProfile, activeClassName]);
 
   // Limpar Editor
   const handleClearEditor = useCallback(() => {
@@ -3234,6 +3295,7 @@ export const App: React.FC = () => {
     classExams,
     deliveredExams: deliveredExamScripts,
     onDeliverExam: handleDeliverExam,
+    onExportExamBackup: handleExportExamBackup,
     onScriptSaved: handleScriptSaved,
     onBindTabSavedScript: handleBindTabSavedScript,
     onToggleStudentMirrorLive: handleToggleStudentMirrorLive,

@@ -13,6 +13,7 @@ import {
   admitStudentByProfile,
   getAvailableStudents,
   updateClassMode,
+  updateActiveExamRuntimeSettings,
   updateAllTeacherClassesMode,
   updateClassSettings,
   buildDefaultExamSessionLabel,
@@ -81,6 +82,10 @@ import { ExamGradingModal } from './ExamGradingModal';
 import { ExamResultsAnalyticsModal } from './ExamResultsAnalyticsModal';
 import { ExamLiveProgressPanel } from './ExamLiveProgressPanel';
 import { countExpectedExamQuestions } from '../utils/examProgress';
+import {
+  verifyExamSqlBackup,
+  type ExamSealVerificationResult,
+} from '../utils/examBackupSeal';
 import { formatStudentDisplayName, compareNamesPtBr } from '../utils/studentNameFormatter';
 import type {
   ClassItem,
@@ -249,7 +254,13 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   } | null>(null);
   const [manualSubTitle, setManualSubTitle] = useState('');
   const [manualSubContent, setManualSubContent] = useState('');
+  const [manualSealVerification, setManualSealVerification] =
+    useState<ExamSealVerificationResult | null>(null);
   const [isSavingManualSub, setIsSavingManualSub] = useState(false);
+  const [isEditTimingModalOpen, setIsEditTimingModalOpen] = useState(false);
+  const [editRuntimeDuration, setEditRuntimeDuration] = useState<number>(60);
+  const [editRuntimePolicy, setEditRuntimePolicy] = useState<'extra_time' | 'auto_close'>('extra_time');
+  const [isSavingRuntimeTiming, setIsSavingRuntimeTiming] = useState(false);
   const [studentExamsModal, setStudentExamsModal] = useState<{
     uid: string;
     name: string;
@@ -1764,6 +1775,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
     }
 
     const sessionId = selectedClass.activeExamSessionId;
+    const sessionLockKey = `${sessionId}|${selectedClass.activeExamDurationMinutes}`;
     const deadlineMs =
       new Date(selectedClass.activeExamStartedAt).getTime() +
       selectedClass.activeExamDurationMinutes * 60 * 1000;
@@ -1771,8 +1783,8 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
     const timer = window.setInterval(async () => {
       // +6 segundos de tolerância para clientes concluírem envio próprio antes da entrega forçada pelo servidor docente
       if (Date.now() < deadlineMs + 6000) return;
-      if (autoClosedExamSessionRef.current === sessionId) return;
-      autoClosedExamSessionRef.current = sessionId;
+      if (autoClosedExamSessionRef.current === sessionLockKey) return;
+      autoClosedExamSessionRef.current = sessionLockKey;
 
       try {
         const deliveredUids = new Set(
@@ -2183,6 +2195,78 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
     });
     setManualSubTitle(classExamMaterials[0]?.title || `${proc.label}.sql`);
     setManualSubContent('');
+    setManualSealVerification(null);
+  };
+
+  useEffect(() => {
+    if (!manualSubmissionModal || !manualSubContent.trim()) {
+      setManualSealVerification(null);
+      return;
+    }
+    let cancelled = false;
+    verifyExamSqlBackup(manualSubContent).then((res) => {
+      if (!cancelled) {
+        setManualSealVerification(res);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [manualSubmissionModal, manualSubContent]);
+
+  const openEditTimingModal = () => {
+    if (!selectedClass) return;
+    setEditRuntimeDuration(
+      typeof selectedClass.activeExamDurationMinutes === 'number' &&
+        selectedClass.activeExamDurationMinutes > 0
+        ? selectedClass.activeExamDurationMinutes
+        : 60
+    );
+    setEditRuntimePolicy(
+      selectedClass.activeExamTimeoutPolicy === 'auto_close' ? 'auto_close' : 'extra_time'
+    );
+    setIsEditTimingModalOpen(true);
+  };
+
+  const handleSaveRuntimeTiming = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedClass || !user) return;
+    try {
+      setIsSavingRuntimeTiming(true);
+      const updated = await updateActiveExamRuntimeSettings(
+        selectedClass.id,
+        selectedClass.activeExamSessionId,
+        {
+          durationMinutes: editRuntimeDuration > 0 ? editRuntimeDuration : null,
+          timeoutPolicy: editRuntimePolicy,
+        },
+        userProfile || undefined
+      );
+      setClasses((prev) =>
+        prev.map((c) => (c.id === selectedClass.id ? { ...c, ...updated } : c))
+      );
+      setSelectedClass((curr) => (curr ? { ...curr, ...updated } : null));
+      setExamSessions((prev) =>
+        prev.map((s) =>
+          s.id === selectedClass.activeExamSessionId
+            ? {
+                ...s,
+                durationMinutes: updated.activeExamDurationMinutes,
+                timeoutPolicy: updated.activeExamTimeoutPolicy,
+              }
+            : s
+        )
+      );
+      setIsEditTimingModalOpen(false);
+      showFeedback(
+        'success',
+        `Tempo e política de prazo atualizados em tempo real (${updated.activeExamDurationMinutes || 'livre'} min • ${updated.activeExamTimeoutPolicy === 'auto_close' ? 'Encerrar Automático' : 'Tempo Extra'}).`
+      );
+    } catch (err: any) {
+      showFeedback('error', 'Erro ao ajustar tempo/prazo: ' + (err?.message || 'Erro'));
+    } finally {
+      setIsSavingRuntimeTiming(false);
+    }
   };
 
   const handleManualSubmissionSubmit = async (e: React.FormEvent) => {
@@ -3026,25 +3110,38 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                     </button>
                   </div>
 
-                  {/* Botão de Destaque: Encerrar Avaliação Manualmente */}
+                  {/* Controles da Avaliação em Andamento: Ajustar Tempo/Prazo + Encerrar Manualmente */}
                   {currentMode === 'exam' && (
-                    <button
-                      type="button"
-                      disabled={isChangingMode}
-                      onClick={() => {
-                        const confirmEnd = window.confirm(
-                          `Deseja realmente ENCERRAR a avaliação "${selectedClass.activeExamSessionLabel || selectedClass.name}"?\n\nAs abas da prova nos alunos serão fechadas e as resoluções enviadas ficarão arquivadas em "Avaliações Entregues".`
-                        );
-                        if (confirmEnd) {
-                          requestModeChange('classroom', false);
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold shadow-md transition-all cursor-pointer flex items-center gap-1.5 animate-bounce"
-                      title="Encerra a avaliação manualmente para todos os alunos da turma"
-                    >
-                      <span className="material-symbols-outlined text-[15px]">stop_circle</span>
-                      <span>Encerrar Avaliação</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={isChangingMode}
+                        onClick={openEditTimingModal}
+                        className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold shadow-md transition-all cursor-pointer flex items-center gap-1.5"
+                        title="Alterar tempo limite ou comportamento de final de prazo desta avaliação em andamento sem afetar o restante"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">timer</span>
+                        <span>Ajustar Tempo / Prazo</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isChangingMode}
+                        onClick={() => {
+                          const confirmEnd = window.confirm(
+                            `Deseja realmente ENCERRAR a avaliação "${selectedClass.activeExamSessionLabel || selectedClass.name}"?\n\nAs abas da prova nos alunos serão fechadas e as resoluções enviadas ficarão arquivadas em "Avaliações Entregues".`
+                          );
+                          if (confirmEnd) {
+                            requestModeChange('classroom', false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold shadow-md transition-all cursor-pointer flex items-center gap-1.5 animate-bounce"
+                        title="Encerra a avaliação manualmente para todos os alunos da turma"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">stop_circle</span>
+                        <span>Encerrar Avaliação</span>
+                      </button>
+                    </>
                   )}
 
                   {/* Ação em Lote */}
@@ -3280,6 +3377,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                         alerts={examAlerts}
                         onOpenMonitor={(st) => setMonitoringStudent(st)}
                         onReopenForStudent={handleReopenExamForStudent}
+                        onEditExamTiming={openEditTimingModal}
                         onToggleFreeze={async (sUid, shouldFreeze) => {
                           await setStudentFrozenState(
                             selectedClass.id,
@@ -6348,13 +6446,69 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
               </div>
               <textarea
                 required
-                rows={9}
+                rows={8}
                 value={manualSubContent}
                 onChange={(e) => setManualSubContent(e.target.value)}
                 placeholder="Cole aqui o código SQL entregue pelo aluno..."
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#0288D1]"
               />
             </div>
+
+            {manualSealVerification && manualSealVerification.status !== 'no_seal' && (
+              <div
+                className={`p-3 rounded-2xl border text-xs space-y-1.5 ${
+                  manualSealVerification.status === 'valid'
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-rose-500/15 border-rose-500/45 text-rose-300'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[16px]">
+                      {manualSealVerification.status === 'valid' ? 'verified_user' : 'gpp_bad'}
+                    </span>
+                    <span>
+                      {manualSealVerification.status === 'valid'
+                        ? 'Selo Criptográfico Autêntico'
+                        : manualSealVerification.status === 'tampered'
+                        ? 'ALERTA: Conteúdo SQL Adulterado!'
+                        : 'Selo Criptográfico Inválido'}
+                    </span>
+                  </span>
+                  {manualSealVerification.payload &&
+                    manualSealVerification.payload.uid !== manualSubmissionModal.studentUid &&
+                    approvedMembers.some((m) => m.studentUid === manualSealVerification.payload?.uid) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setManualSubmissionModal((prev) =>
+                            prev && manualSealVerification.payload
+                              ? { ...prev, studentUid: manualSealVerification.payload.uid }
+                              : prev
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-[10.5px] font-bold cursor-pointer"
+                      >
+                        Selecionar dono do arquivo ({manualSealVerification.payload.name})
+                      </button>
+                    )}
+                </div>
+                <p className="text-[11px]">{manualSealVerification.message}</p>
+                {manualSealVerification.payload && (
+                  <p className="text-[10.5px] font-mono opacity-90">
+                    Turma: {manualSealVerification.payload.className} • Prova:{' '}
+                    {manualSealVerification.payload.examLabel} • Exportado em:{' '}
+                    {new Date(manualSealVerification.payload.exportedAt).toLocaleString('pt-BR')}
+                  </p>
+                )}
+                {manualSealVerification.payload &&
+                  manualSealVerification.payload.uid !== manualSubmissionModal.studentUid && (
+                    <p className="text-[11px] font-black text-rose-300">
+                      ⚠️ ATENÇÃO: O arquivo pertence a {manualSealVerification.payload.name} ({manualSealVerification.payload.email}), diferente do aluno selecionado acima!
+                    </p>
+                  )}
+              </div>
+            )}
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-color)]">
               <button
@@ -6730,6 +6884,113 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
           </div>
         );
       })()}
+      {/* MODAL: AJUSTAR TEMPO E PRAZO DA AVALIAÇÃO EM ANDAMENTO */}
+      {isEditTimingModalOpen && selectedClass && (
+        <div className="fixed inset-0 z-[99999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <form
+            onSubmit={handleSaveRuntimeTiming}
+            className="bg-[var(--bg-surface)] border border-amber-500/40 rounded-3xl w-full max-w-md shadow-2xl p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center">
+                  <span className="material-symbols-outlined text-[22px]">timer</span>
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                    Ajustar Tempo &amp; Prazo em Andamento
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    {selectedClass.activeExamSessionLabel || selectedClass.name} • Sem afetar abas ou scripts
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsEditTimingModalOpen(false)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-xs font-semibold text-[var(--text-secondary)] block">
+                Duração Total (em minutos a partir do início da prova):
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  min={5}
+                  max={480}
+                  step={5}
+                  value={editRuntimeDuration}
+                  onChange={(e) => setEditRuntimeDuration(Math.max(5, Number(e.target.value) || 5))}
+                  className="w-24 px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-amber-500/40 text-xs font-bold text-[var(--text-primary)]"
+                />
+                {[10, 15, 30].map((extra) => (
+                  <button
+                    key={extra}
+                    type="button"
+                    onClick={() => setEditRuntimeDuration((d) => Math.min(480, d + extra))}
+                    className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-[11px] font-bold cursor-pointer"
+                  >
+                    +{extra} min
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 p-3 rounded-2xl bg-[var(--bg-primary)] border border-[var(--border-color)]">
+              <span className="text-[11px] font-bold text-purple-300 block">
+                Comportamento ao zerar o tempo:
+              </span>
+              <label className="flex items-start gap-2 text-xs text-[var(--text-primary)] cursor-pointer p-1 rounded hover:bg-[var(--bg-hover)]">
+                <input
+                  type="radio"
+                  name="editRuntimePolicy"
+                  checked={editRuntimePolicy === 'extra_time'}
+                  onChange={() => setEditRuntimePolicy('extra_time')}
+                  className="mt-0.5 accent-purple-500"
+                />
+                <span>
+                  <strong>Continuar em Tempo Extra</strong> (marca entregas feitas após o prazo)
+                </span>
+              </label>
+              <label className="flex items-start gap-2 text-xs text-[var(--text-primary)] cursor-pointer p-1 rounded hover:bg-[var(--bg-hover)]">
+                <input
+                  type="radio"
+                  name="editRuntimePolicy"
+                  checked={editRuntimePolicy === 'auto_close'}
+                  onChange={() => setEditRuntimePolicy('auto_close')}
+                  className="mt-0.5 accent-rose-500"
+                />
+                <span>
+                  <strong>Encerrar Automaticamente</strong> (fecha e força entrega de quem não enviou)
+                </span>
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-color)]">
+              <button
+                type="button"
+                onClick={() => setIsEditTimingModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingRuntimeTiming}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs shadow cursor-pointer disabled:opacity-50"
+              >
+                {isSavingRuntimeTiming ? 'Salvando...' : 'Aplicar na Prova Agora'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {alertLightboxUrl && (
         <div
           className="fixed inset-0 z-[100001] bg-black/90 flex items-center justify-center p-4"

@@ -4666,3 +4666,27 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Infraestrutura do Firestore (`antigravitysqleditor / (default)`, `nam5`, Spark), status online/latência, cards diários, gráficos de linha 24h e 15 dias, capacidade restante e alarmes visuais/sonoros via Web Audio API.
 5. **Testes Automatizados (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionados testes `11.1` a `11.6` cobrindo clipboard guard, cálculo de questões, alarmes, ausência do loop P0/otimização de regras, política de tempo/reabertura/evidências e monitoramento admin.
+
+---
+
+### Prompt 60
+```text
+/agente-orquestrador /grill-me /goal no modo avaliação quero duas ultimas coisas:
+- o professor pode alterar o tempo limite ou comportamento de final de prazo de uma avaliação em andamento sem afetar as outras coisas da avaliação
+- os alunos devem ter um meio de salvar e até exportar o que estiverem fazendo caso a entrega online falhe. seria legal gerar um arquivo .sql com o nome da turma, da avaliação e do aluno e inserir alguma informação no inicio do arquivo (de preferencia criptografada que diga de quem é o arquivo, para garantir que um não entregou o arquivo para outro)
+```
+
+#### Resposta do `/grill-me`:
+- **Formato do selo criptográfico:** Arquivo `.sql` legível/executável com selo criptografado (**AES-GCM + hash SHA-256** do conteúdo SQL) no cabeçalho comentário; ao carregar no **"Inserir Entrega Manual"**, o painel descriptografa automaticamente, exibe o dono real e alerta em caso de troca de aluno ou adulteração de código.
+
+**Ações Executadas:**
+1. **Ajuste de Tempo/Prazo em Tempo Real (`classService.ts`, `App.tsx`, `EditorWorkspace.tsx`, `ExamLiveProgressPanel.tsx`, `TeacherPanelView.tsx`):**
+   - Criada `updateActiveExamRuntimeSettings` alterando apenas `activeExamDurationMinutes` e `activeExamTimeoutPolicy` sem reiniciar sessão nem tocar nos scripts/abas.
+   - Removido `classData.updatedAt` de `snapshotKey` em `App.tsx` para atualização instantânea do cronômetro nos alunos sem refetch.
+   - Adicionado modal **`Ajustar Tempo / Prazo`** no painel do professor com atalhos `+10 min`, `+15 min`, `+30 min` e troca entre **Tempo Extra** e **Encerrar Automaticamente**.
+2. **Backup Autenticado `.sql` do Aluno & Verificação Docente (`examBackupSeal.ts`, `App.tsx`, `EditorWorkspace.tsx`, `TeacherPanelView.tsx`):**
+   - Criado `sealExamSqlBackup` + `verifyExamSqlBackup` (Web Crypto `AES-GCM` + `SHA-256`) gerando arquivo `<turma>_<avaliacao>_<aluno>.sql`.
+   - Botão **`Salvar / Exportar Backup (.sql)`** no banner de Modo Avaliação e uso automático do selo no fallback `ENTREGA_CONTINGENCIA_*`.
+   - Verificação automática de autoria e integridade dentro do modal **"Inserir Entrega Manual"**, com atalho para selecionar o verdadeiro dono do arquivo.
+3. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionados testes `12.1` e `12.2` cobrindo selo AES-GCM, detecção de adulteração/troca e ajuste ao vivo de tempo/prazo.

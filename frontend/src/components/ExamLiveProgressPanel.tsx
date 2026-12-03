@@ -25,6 +25,7 @@ interface ExamLiveProgressPanelProps {
   onOpenMonitor: (student: { uid: string; name: string; email: string }) => void;
   onReopenForStudent: (student: { uid: string; name: string; email: string }) => Promise<void>;
   onToggleFreeze: (studentUid: string, shouldFreeze: boolean) => Promise<void>;
+  onEditExamTiming?: () => void;
 }
 
 function formatSecondsCompact(sec: number): string {
@@ -58,6 +59,7 @@ export const ExamLiveProgressPanel: React.FC<ExamLiveProgressPanelProps> = ({
   onOpenMonitor,
   onReopenForStudent,
   onToggleFreeze,
+  onEditExamTiming,
 }) => {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [reopeningUid, setReopeningUid] = useState<string | null>(null);
@@ -228,6 +230,17 @@ export const ExamLiveProgressPanel: React.FC<ExamLiveProgressPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onEditExamTiming && (
+            <button
+              type="button"
+              onClick={onEditExamTiming}
+              className="px-2.5 py-1 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-bold cursor-pointer flex items-center gap-1"
+              title="Alterar tempo limite ou comportamento ao fim do prazo sem afetar o restante da avaliação"
+            >
+              <span className="material-symbols-outlined text-[14px]">tune</span>
+              <span>Ajustar Tempo / Prazo</span>
+            </button>
+          )}
           {timerInfo.remainingSec !== null && (
             <span
               className={`px-3 py-1 rounded-xl border text-xs font-mono font-bold flex items-center gap-1.5 ${

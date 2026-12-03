@@ -70,6 +70,9 @@ const examProgress = await import(
 const adminAlarmAudio = await import(
   pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/adminAlarmAudio.ts')).href
 );
+const examBackupSeal = await import(
+  pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/examBackupSeal.ts')).href
+);
 
 let passedCount = 0;
 let failedCount = 0;
@@ -899,6 +902,69 @@ await runTest('11.6 AdminMonitoringView (mobile-first, gráficos 24h e 15 dias) 
   assert.ok(adminMonSrc.includes('playAdminAlarmTone'));
   assert.ok(adminMonSrc.includes('Spark'));
   assert.ok(authModalSrc.includes('Acesso bloqueado'));
+});
+
+await runTest('12.1 examBackupSeal gera nome <turma>_<avaliacao>_<aluno>.sql, criptografa AES-GCM e detecta adulteração', async () => {
+  const sealed = await examBackupSeal.sealExamSqlBackup({
+    uid: 'uid-aluno-123',
+    studentName: 'Maria Silva',
+    studentEmail: 'maria@sp.senai.br',
+    classId: 'cls-1',
+    className: '2 TDS Noite',
+    examSessionId: 'exam-01',
+    examLabel: 'Prova P1',
+    sqlContent: 'SELECT id, nome FROM alunos;\nSELECT COUNT(*) FROM turmas;',
+  });
+
+  assert.equal(sealed.fileName, '2_TDS_Noite_Prova_P1_Maria_Silva.sql');
+  assert.ok(sealed.sealedSql.includes('[SQLEDITOR-SEAL-V1]'));
+  assert.ok(sealed.sealedSql.includes('SELECT id, nome FROM alunos;'));
+
+  const validRes = await examBackupSeal.verifyExamSqlBackup(sealed.sealedSql);
+  assert.equal(validRes.status, 'valid');
+  assert.equal(validRes.contentIntact, true);
+  assert.equal(validRes.payload?.uid, 'uid-aluno-123');
+  assert.equal(validRes.payload?.email, 'maria@sp.senai.br');
+
+  // Adulteração de 1 caractere no SQL após exportar
+  const tamperedSql = sealed.sealedSql.replace('SELECT id, nome', 'SELECT id, nota');
+  const tamperedRes = await examBackupSeal.verifyExamSqlBackup(tamperedSql);
+  assert.equal(tamperedRes.status, 'tampered');
+  assert.equal(tamperedRes.contentIntact, false);
+  assert.equal(tamperedRes.payload?.uid, 'uid-aluno-123');
+
+  // Selo corrompido
+  const corruptedRes = await examBackupSeal.verifyExamSqlBackup(
+    sealed.sealedSql.replace('[SQLEDITOR-SEAL-V1] ', '[SQLEDITOR-SEAL-V1] xxx.')
+  );
+  assert.equal(corruptedRes.status, 'invalid_seal');
+
+  // Arquivo comum sem selo
+  const plainRes = await examBackupSeal.verifyExamSqlBackup('SELECT 1;');
+  assert.equal(plainRes.status, 'no_seal');
+});
+
+await runTest('12.2 Ajuste ao vivo de tempo/prazo sem reload e botão Salvar/Exportar Backup (.sql)', () => {
+  const classSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/services/classService.ts'),
+    'utf8'
+  );
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/App.tsx'), 'utf8');
+  const editorSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/EditorWorkspace.tsx'),
+    'utf8'
+  );
+  const teacherSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'),
+    'utf8'
+  );
+
+  assert.ok(classSrc.includes('updateActiveExamRuntimeSettings'));
+  assert.ok(appSrc.includes('handleExportExamBackup'));
+  assert.ok(!appSrc.includes("const snapshotKey = `${classData.updatedAt || ''}|"));
+  assert.ok(editorSrc.includes('Salvar / Exportar Backup (.sql)'));
+  assert.ok(teacherSrc.includes('Ajustar Tempo / Prazo'));
+  assert.ok(teacherSrc.includes('verifyExamSqlBackup'));
 });
 
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);

@@ -758,6 +758,73 @@ export async function updateClassMode(
 }
 
 /**
+ * Atualiza exclusivamente o tempo limite e/ou comportamento ao final do prazo de uma avaliação
+ * em andamento sem alterar modo, ID da sessão, horário de início ou scripts configurados.
+ */
+export async function updateActiveExamRuntimeSettings(
+  classId: string,
+  examSessionId: string | null | undefined,
+  settings: {
+    durationMinutes: number | null;
+    timeoutPolicy: 'extra_time' | 'auto_close';
+  },
+  teacher?: UserProfile
+): Promise<{
+  activeExamDurationMinutes: number | null;
+  activeExamTimeoutPolicy: 'extra_time' | 'auto_close';
+}> {
+  const nowIso = new Date().toISOString();
+  const cleanDuration =
+    typeof settings.durationMinutes === 'number' && settings.durationMinutes > 0
+      ? Math.round(settings.durationMinutes)
+      : null;
+  const cleanPolicy: 'extra_time' | 'auto_close' =
+    settings.timeoutPolicy === 'auto_close' ? 'auto_close' : 'extra_time';
+
+  await withFirestoreTimeout(
+    updateDoc(doc(db, 'classes', classId), {
+      activeExamDurationMinutes: cleanDuration,
+      activeExamTimeoutPolicy: cleanPolicy,
+      updatedAt: nowIso,
+    }),
+    10000,
+    'atualizar tempo e política de prazo da avaliação'
+  );
+  trackFirestoreOp('write', 1, 'classes');
+
+  if (examSessionId) {
+    try {
+      await updateDoc(doc(db, 'exam_sessions', examSessionId), {
+        durationMinutes: cleanDuration,
+        timeoutPolicy: cleanPolicy,
+        updatedAt: nowIso,
+      });
+      trackFirestoreOp('write', 1, 'exam_sessions');
+    } catch (err) {
+      console.warn('[ClassService] Aviso ao atualizar tempo na exam_session:', err);
+    }
+  }
+
+  if (teacher) {
+    try {
+      await logSystemEvent({
+        type: 'CLASS_UPDATED',
+        authorUid: teacher.uid,
+        authorName: teacher.displayName,
+        authorEmail: teacher.email,
+        targetUid: classId,
+        details: `Tempo/prazo da avaliação em andamento ajustado: ${cleanDuration ? `${cleanDuration} min` : 'tempo livre'} • ${cleanPolicy === 'auto_close' ? 'Encerramento automático' : 'Tempo extra manual'}.`,
+      });
+    } catch {}
+  }
+
+  return {
+    activeExamDurationMinutes: cleanDuration,
+    activeExamTimeoutPolicy: cleanPolicy,
+  };
+}
+
+/**
  * Atualiza o modo de todas as turmas de um professor em lote
  */
 export async function updateAllTeacherClassesMode(

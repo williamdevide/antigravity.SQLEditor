@@ -351,6 +351,7 @@ interface EditorWorkspaceProps {
   classExams?: SavedScriptItem[];
   deliveredExams?: SavedScriptItem[];
   onDeliverExam?: () => void;
+  onExportExamBackup?: () => void;
   onScriptSaved?: (savedScript?: SavedScriptItem) => void;
   onBindTabSavedScript?: (tabId: string, savedScriptId: string, newTitle?: string) => void;
   onToggleStudentMirrorLive?: (tabId: string) => void;
@@ -416,6 +417,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   classExams = [],
   deliveredExams = [],
   onDeliverExam,
+  onExportExamBackup,
   onScriptSaved,
   onBindTabSavedScript,
   onToggleStudentMirrorLive,
@@ -503,6 +505,9 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       if (diff >= 0) {
         setExamRemainingSeconds(diff);
         setExamExtraSeconds(0);
+        if (diff > 0) {
+          autoExpiredSessionTriggeredRef.current = null;
+        }
       } else {
         setExamRemainingSeconds(0);
         setExamExtraSeconds(Math.abs(diff));
@@ -1936,16 +1941,30 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               — Abas avulsas bloqueadas. Salve suas respostas e entregue ao professor ao finalizar.
             </span>
           </div>
-          {onDeliverExam && (
-            <button
-              onClick={onDeliverExam}
-              className="px-3 py-1 bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white font-semibold rounded shadow flex items-center gap-1.5 cursor-pointer transition-all hover:scale-105 active:scale-95 text-xs border border-purple-400/40"
-              type="button"
-            >
-              <span className="material-symbols-outlined text-[15px]">send</span>
-              <span>Entregar Avaliação</span>
-            </button>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {onExportExamBackup && (
+              <button
+                onClick={onExportExamBackup}
+                className="px-2.5 py-1 bg-sky-600/85 hover:bg-sky-500 text-white font-semibold rounded shadow flex items-center gap-1 cursor-pointer transition-colors text-[11px] border border-sky-400/40 whitespace-nowrap"
+                type="button"
+                title="Salvar cópia local e baixar arquivo .sql autenticado com seus dados criptografados"
+              >
+                <span className="material-symbols-outlined text-[14px]">download</span>
+                <span className="hidden sm:inline">Salvar / Exportar Backup (.sql)</span>
+                <span className="sm:hidden">Backup .sql</span>
+              </button>
+            )}
+            {onDeliverExam && (
+              <button
+                onClick={onDeliverExam}
+                className="px-3 py-1 bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white font-semibold rounded shadow flex items-center gap-1.5 cursor-pointer transition-all hover:scale-105 active:scale-95 text-xs border border-purple-400/40 whitespace-nowrap"
+                type="button"
+              >
+                <span className="material-symbols-outlined text-[15px]">send</span>
+                <span>Entregar Avaliação</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
