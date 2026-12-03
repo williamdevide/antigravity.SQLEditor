@@ -4690,3 +4690,63 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Verificação automática de autoria e integridade dentro do modal **"Inserir Entrega Manual"**, com atalho para selecionar o verdadeiro dono do arquivo.
 3. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionados testes `12.1` e `12.2` cobrindo selo AES-GCM, detecção de adulteração/troca e ajuste ao vivo de tempo/prazo.
+
+---
+
+### Prompt 61
+> `/agente-orquestrador /grill-me /goal na tela das informações do firebase quero algum tipo de estimativa de consumo e de custos, inclusive para horarios de pico de consumo. talvez um simulador de consumos e estimativas (deve dar valores proximos do real)`
+
+**Decisão `/grill-me` aprovada:** Modo híbrido completo (**A1**) unindo projeção automática sobre os dados reais coletados (`todayMetrics` + `last15Days`) e simulador interativo calibrado com presets SENAI, análise de horário de pico simultâneo e comparativo financeiro Spark vs Blaze (USD e R$).
+
+**Resumo Técnico da Implementação:**
+1. **Motor Puro de Cálculo & Simulação (`frontend/src/utils/firebaseCostSimulator.ts`):**
+   - Tabela oficial Cloud Firestore Standard (`nam5` US Multi-Region): US$ 0,06 / 100k leituras, US$ 0,18 / 100k gravações, US$ 0,02 / 100k exclusões e US$ 0,18 / GiB-mês (cotas gratuitas Spark: 50k/20k/20k e 1 GiB).
+   - Taxas reais calibradas para o consumo pós-otimização do SQLEditor (presença 180s, mirror 60s, boot e alertas/prints).
+   - `estimateRealUsageProjection`: identifica hora de pico do dia atual (`reads/h`, `writes/h`, `leit/min`), média dos últimos 15 dias, dia de maior pico e projeção mensal em USD e R$.
+   - `simulateFirebaseScenario` + 4 presets SENAI (`normal_day`, `single_exam`, `exam_week`, `peak_simultaneous`) calculando dia de pico vs cota Spark, horário de pico simultâneo e custo mensal Spark vs Blaze com recomendação automática de plano.
+2. **Interface Interativa Mobile-First (`frontend/src/components/AdminFirebaseCostSimulator.tsx`) & Integração (`AdminMonitoringView.tsx`):**
+   - Cards de estimativa real automática, seletor de presets + sliders interativos, cotação editável USD→BRL, barras de cota Spark, card de horário de pico simultâneo e comparativo Spark vs Blaze com metodologia transparente expansível.
+3. **Testes (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionados testes `13.1` e `13.2` validando cálculos Blaze `nam5`, detecção de pico horário real, presets do simulador e integração na tela de monitoramento.
+
+---
+
+### Prompt 60
+```text
+/agente-orquestrador /grill-me /goal no modo avaliação quero duas ultimas coisas:
+- o professor pode alterar o tempo limite ou comportamento de final de prazo de uma avaliação em andamento sem afetar as outras coisas da avaliação
+- os alunos devem ter um meio de salvar e até exportar o que estiverem fazendo caso a entrega online falhe. seria legal gerar um arquivo .sql com o nome da turma, da avaliação e do aluno e inserir alguma informação no inicio do arquivo (de preferencia criptografada que diga de quem é o arquivo, para garantir que um não entregou o arquivo para outro)
+```
+
+#### Resposta do `/grill-me`:
+- **Formato do selo criptográfico:** Arquivo `.sql` legível/executável com selo criptografado (**AES-GCM + hash SHA-256** do conteúdo SQL) no cabeçalho comentário; ao carregar no **"Inserir Entrega Manual"**, o painel descriptografa automaticamente, exibe o dono real e alerta em caso de troca de aluno ou adulteração de código.
+
+**Ações Executadas:**
+1. **Ajuste de Tempo/Prazo em Tempo Real (`classService.ts`, `App.tsx`, `EditorWorkspace.tsx`, `ExamLiveProgressPanel.tsx`, `TeacherPanelView.tsx`):**
+   - Criada `updateActiveExamRuntimeSettings` alterando apenas `activeExamDurationMinutes` e `activeExamTimeoutPolicy` sem reiniciar sessão nem tocar nos scripts/abas.
+   - Removido `classData.updatedAt` de `snapshotKey` em `App.tsx` para atualização instantânea do cronômetro nos alunos sem refetch.
+   - Adicionado modal **`Ajustar Tempo / Prazo`** no painel do professor com atalhos `+10 min`, `+15 min`, `+30 min` e troca entre **Tempo Extra** e **Encerrar Automaticamente**.
+2. **Backup Autenticado `.sql` do Aluno & Verificação Docente (`examBackupSeal.ts`, `App.tsx`, `EditorWorkspace.tsx`, `TeacherPanelView.tsx`):**
+   - Criado `sealExamSqlBackup` + `verifyExamSqlBackup` (Web Crypto `AES-GCM` + `SHA-256`) gerando arquivo `<turma>_<avaliacao>_<aluno>.sql`.
+   - Botão **`Salvar / Exportar Backup (.sql)`** no banner de Modo Avaliação e uso automático do selo no fallback `ENTREGA_CONTINGENCIA_*`.
+   - Verificação automática de autoria e integridade dentro do modal **"Inserir Entrega Manual"**, com atalho para selecionar o verdadeiro dono do arquivo.
+3. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionados testes `12.1` e `12.2` cobrindo selo AES-GCM, detecção de adulteração/troca e ajuste ao vivo de tempo/prazo.
+
+---
+
+### Prompt 61
+> `/agente-orquestrador /grill-me /goal na tela das informações do firebase quero algum tipo de estimativa de consumo e de custos, inclusive para horarios de pico de consumo. talvez um simulador de consumos e estimativas (deve dar valores proximos do real)`
+
+**Decisão `/grill-me` aprovada:** Modo híbrido completo (**A1**) unindo projeção automática sobre os dados reais coletados (`todayMetrics` + `last15Days`) e simulador interativo calibrado com presets SENAI, análise de horário de pico simultâneo e comparativo financeiro Spark vs Blaze (USD e R$).
+
+**Resumo Técnico da Implementação:**
+1. **Motor Puro de Cálculo & Simulação (`frontend/src/utils/firebaseCostSimulator.ts`):**
+   - Tabela oficial Cloud Firestore Standard (`nam5` US Multi-Region): US$ 0,06 / 100k leituras, US$ 0,18 / 100k gravações, US$ 0,02 / 100k exclusões e US$ 0,18 / GiB-mês (cotas gratuitas Spark: 50k/20k/20k e 1 GiB).
+   - Taxas reais calibradas para o consumo pós-otimização do SQLEditor (presença 180s, mirror 60s, boot e alertas/prints).
+   - `estimateRealUsageProjection`: identifica hora de pico do dia atual (`reads/h`, `writes/h`, `leit/min`), média dos últimos 15 dias, dia de maior pico e projeção mensal em USD e R$.
+   - `simulateFirebaseScenario` + 4 presets SENAI (`normal_day`, `single_exam`, `exam_week`, `peak_simultaneous`) calculando dia de pico vs cota Spark, horário de pico simultâneo e custo mensal Spark vs Blaze com recomendação automática de plano.
+2. **Interface Interativa Mobile-First (`frontend/src/components/AdminFirebaseCostSimulator.tsx`) & Integração (`AdminMonitoringView.tsx`):**
+   - Cards de estimativa real automática, seletor de presets + sliders interativos, cotação editável USD→BRL, barras de cota Spark, card de horário de pico simultâneo e comparativo Spark vs Blaze com metodologia transparente expansível.
+3. **Testes (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionados testes `13.1` e `13.2` validando cálculos Blaze `nam5`, detecção de pico horário real, presets do simulador e integração na tela de monitoramento.

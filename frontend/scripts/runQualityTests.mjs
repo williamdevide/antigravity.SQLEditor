@@ -73,6 +73,9 @@ const adminAlarmAudio = await import(
 const examBackupSeal = await import(
   pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/examBackupSeal.ts')).href
 );
+const firebaseCostSimulator = await import(
+  pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/firebaseCostSimulator.ts')).href
+);
 
 let passedCount = 0;
 let failedCount = 0;
@@ -965,6 +968,88 @@ await runTest('12.2 Ajuste ao vivo de tempo/prazo sem reload e botão Salvar/Exp
   assert.ok(editorSrc.includes('Salvar / Exportar Backup (.sql)'));
   assert.ok(teacherSrc.includes('Ajustar Tempo / Prazo'));
   assert.ok(teacherSrc.includes('verifyExamSqlBackup'));
+});
+
+await runTest('13.1 Simulador Firebase calcula custos Blaze nam5, picos reais e recomendação de plano', async () => {
+  const withinSpark = firebaseCostSimulator.calculateBlazeDayCost(45_000, 18_000, 500, 5.8);
+  assert.equal(withinSpark.exceedsSpark, false);
+  assert.equal(withinSpark.totalUsd, 0);
+  assert.equal(withinSpark.totalBrl, 0);
+
+  // +100k leituras ($0.06) + 50k gravações ($0.09) = $0.15 USD
+  const aboveSpark = firebaseCostSimulator.calculateBlazeDayCost(150_000, 70_000, 20_000, 5.8);
+  assert.equal(aboveSpark.exceedsSpark, true);
+  assert.ok(Math.abs(aboveSpark.totalUsd - 0.15) < 1e-6);
+  assert.ok(Math.abs(aboveSpark.totalBrl - 0.87) < 1e-6);
+
+  const realProj = firebaseCostSimulator.estimateRealUsageProjection(
+    {
+      dateKey: '2026-12-02',
+      reads: 42_000,
+      writes: 13_000,
+      deletes: 120,
+      hours: {
+        '09': { reads: 12_000, writes: 4_000, deletes: 20 },
+        '14': { reads: 30_000, writes: 9_000, deletes: 100 },
+      },
+      updatedAt: '2026-12-02T15:00:00Z',
+    },
+    [
+      {
+        dateKey: '2026-12-01',
+        reads: 90_000,
+        writes: 30_000,
+        deletes: 200,
+        hours: {},
+        updatedAt: '2026-12-01T22:00:00Z',
+      },
+      {
+        dateKey: '2026-12-02',
+        reads: 42_000,
+        writes: 13_000,
+        deletes: 120,
+        hours: {},
+        updatedAt: '2026-12-02T15:00:00Z',
+      },
+    ],
+    5.8
+  );
+  assert.equal(realProj.peakHourKey, '14h');
+  assert.equal(realProj.peakHourReads, 30_000);
+  assert.equal(realProj.peakReadsPerMin, 500);
+  assert.ok(realProj.projectedMonthlyUsd > 0);
+  assert.equal(realProj.recommendedPlan, 'upgrade_blaze');
+
+  const lightSim = firebaseCostSimulator.simulateFirebaseScenario({
+    ...firebaseCostSimulator.SIMULATOR_PRESETS.normal_day.input,
+    studentsPerClass: 25,
+    classesInLessonPerDay: 2,
+  });
+  const normalSim = firebaseCostSimulator.simulateFirebaseScenario(
+    firebaseCostSimulator.SIMULATOR_PRESETS.normal_day.input
+  );
+  const peakSim = firebaseCostSimulator.simulateFirebaseScenario(
+    firebaseCostSimulator.SIMULATOR_PRESETS.peak_simultaneous.input
+  );
+  assert.equal(lightSim.recommendation, 'spark_ok');
+  assert.equal(normalSim.recommendation, 'spark_watch');
+  assert.ok(peakSim.peakHour.readsPerMin > normalSim.peakHour.readsPerMin);
+  assert.equal(peakSim.recommendation, 'upgrade_blaze');
+});
+
+await runTest('13.2 AdminMonitoringView integra o simulador de consumo, horários de pico e Spark vs Blaze', async () => {
+  const monitoringSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/AdminMonitoringView.tsx'),
+    'utf8'
+  );
+  const simulatorSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/AdminFirebaseCostSimulator.tsx'),
+    'utf8'
+  );
+  assert.ok(monitoringSrc.includes('AdminFirebaseCostSimulator'));
+  assert.ok(simulatorSrc.includes('estimateRealUsageProjection'));
+  assert.ok(simulatorSrc.includes('Horário de Pico Simultâneo'));
+  assert.ok(simulatorSrc.includes('Comparativo de Custo: Spark vs Blaze'));
 });
 
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);

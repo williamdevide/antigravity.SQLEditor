@@ -8,6 +8,7 @@ import {
   evaluateMonitoringAlarms,
   playAdminAlarmTone,
 } from '../utils/adminAlarmAudio';
+import { AdminFirebaseCostSimulator } from './AdminFirebaseCostSimulator';
 
 interface LineSeriesSpec {
   key: 'reads' | 'writes' | 'deletes';
@@ -729,6 +730,12 @@ export const AdminMonitoringView: React.FC = () => {
           }}
         />
       </div>
+
+      {/* Estimativa de Consumo, Horários de Pico & Simulador Spark vs Blaze */}
+      <AdminFirebaseCostSimulator
+        todayMetrics={snapshot?.todayMetrics || null}
+        last15Days={snapshot?.last15Days || []}
+      />
 
       {/* Painel Prático para Prevenção em Dia de Avaliação + Limiares */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
