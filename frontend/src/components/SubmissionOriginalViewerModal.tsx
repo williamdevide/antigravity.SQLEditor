@@ -14,6 +14,8 @@ import {
   PlusCircle,
   Loader2,
   AlertTriangle,
+  Minus,
+  Plus,
 } from 'lucide-react';
 import type {
   AutoGradeDetails,
@@ -25,11 +27,13 @@ import {
   AUTO_GRADE_STRICTNESS_META,
   autoGradeStudentSubmission,
   previewSubmissionQuestionCuts,
+  selectRelevantSetupScripts,
 } from '../services/autoGraderService';
 
 interface SubmissionOriginalViewerModalProps {
   submission: SavedScriptItem;
-  classMaterials: SavedScriptItem[];
+  classExams: SavedScriptItem[];
+  classDatabaseScripts: SavedScriptItem[];
   onClose: () => void;
   onApplyCutsAndRegrade?: (params: {
     submission: SavedScriptItem;
@@ -65,7 +69,8 @@ const CUT_SOURCE_LABELS: Record<string, string> = {
 
 export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerModalProps> = ({
   submission,
-  classMaterials,
+  classExams,
+  classDatabaseScripts,
   onClose,
   onApplyCutsAndRegrade,
 }) => {
@@ -76,24 +81,20 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
   const lines = useMemo(() => normalizedContent.split('\n'), [normalizedContent]);
   const totalLines = Math.max(1, lines.length);
 
-  const examTemplates = useMemo(
-    () => classMaterials.filter((m) => m.category === 'exam'),
-    [classMaterials]
-  );
-  const classDbScripts = useMemo(
-    () => classMaterials.filter((m) => m.category === 'class_database').map((m) => m.content),
-    [classMaterials]
-  );
-
   // Seleciona automaticamente a prova/gabarito correspondente à entrega
   const defaultExamId = useMemo(() => {
-    if (examTemplates.length === 0) return '';
-    const cleanTitle = (submission.title || '').replace(/^\[Entrega\]\s*/i, '').trim().toLowerCase();
-    const byTitle = examTemplates.find((e) => e.title.trim().toLowerCase() === cleanTitle);
-    if (byTitle) return byTitle.id;
-    const withKey = examTemplates.find((e) => (e.answerKeySql || '').trim().length > 0);
-    return withKey?.id || examTemplates[0].id;
-  }, [examTemplates, submission.title]);
+    if (!classExams || classExams.length === 0) return '';
+    const cleanTitle = (submission.title || '').replace(/^\[Entrega(?:\s+Manual)?\]\s*/i, '').trim().toLowerCase();
+    const byExact = classExams.find((e) => e.title.trim().toLowerCase() === cleanTitle);
+    if (byExact) return byExact.id;
+    const byPartial = classExams.find((e) => {
+      const et = e.title.trim().toLowerCase();
+      return et && cleanTitle && (cleanTitle.includes(et) || et.includes(cleanTitle));
+    });
+    if (byPartial) return byPartial.id;
+    const withKey = classExams.find((e) => (e.answerKeySql || '').trim().length > 0);
+    return withKey?.id || classExams[0].id;
+  }, [classExams, submission.title]);
 
   const [selectedExamId, setSelectedExamId] = useState<string>(defaultExamId);
   const [strictness, setStrictness] = useState<AutoGradeStrictness>(
@@ -106,8 +107,8 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
   const [applyError, setApplyError] = useState<string>('');
 
   const selectedExam = useMemo(
-    () => examTemplates.find((e) => e.id === selectedExamId) || null,
-    [examTemplates, selectedExamId]
+    () => classExams.find((e) => e.id === selectedExamId) || null,
+    [classExams, selectedExamId]
   );
 
   const fallbackAnswerKeyFromDetails = useMemo(() => {
@@ -123,40 +124,55 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
 
   const activeTemplateSql = selectedExam?.content || '';
 
-  // Calcula cortes iniciais: se já houver questionCuts salvos (ou cortes manuais), carrega-os;
-  // caso contrário, calcula a segmentação automática atual sem gravar nada.
-  const initialAutoDetails = useMemo(() => {
-    if (!activeAnswerKeySql) return null;
-    return previewSubmissionQuestionCuts({
-      studentSql: normalizedContent,
-      answerKeySql: activeAnswerKeySql,
-      setupDatabaseScripts: classDbScripts,
-      strictness,
-      examTemplateSql: activeTemplateSql,
-    });
-  }, [normalizedContent, activeAnswerKeySql, classDbScripts, strictness, activeTemplateSql]);
+  const relevantSetupScripts = useMemo(
+    () =>
+      selectRelevantSetupScripts(
+        classDatabaseScripts.map((m) => m.content),
+        [activeAnswerKeySql, activeTemplateSql, normalizedContent]
+      ),
+    [classDatabaseScripts, activeAnswerKeySql, activeTemplateSql, normalizedContent]
+  );
 
-  const buildInitialCuts = (): AutoGradeQuestionCut[] => {
-    if (
-      submission.autoGradeDetails?.hasManualCuts &&
-      submission.autoGradeDetails.questionCuts &&
-      submission.autoGradeDetails.questionCuts.length > 0
-    ) {
-      return submission.autoGradeDetails.questionCuts.map((c) => ({ ...c }));
+  // Calcula os cortes automáticos de forma preguiçosa (apenas quando o flag showCuts estiver ligado)
+  const initialAutoDetails = useMemo(() => {
+    if (!showCuts) return null;
+    try {
+      return previewSubmissionQuestionCuts({
+        studentSql: normalizedContent,
+        answerKeySql: activeAnswerKeySql,
+        setupDatabaseScripts: relevantSetupScripts,
+        strictness,
+        examTemplateSql: activeTemplateSql,
+      });
+    } catch (err) {
+      console.error('[SubmissionOriginalViewer] Erro ao pré-visualizar cortes:', err);
+      return null;
     }
-    if (initialAutoDetails?.questionCuts && initialAutoDetails.questionCuts.length > 0) {
-      return initialAutoDetails.questionCuts.map((c) => ({ ...c }));
-    }
+  }, [showCuts, normalizedContent, activeAnswerKeySql, relevantSetupScripts, strictness, activeTemplateSql]);
+
+  const savedCutsFallback = useMemo<AutoGradeQuestionCut[]>(() => {
     if (
       submission.autoGradeDetails?.questionCuts &&
       submission.autoGradeDetails.questionCuts.length > 0
     ) {
       return submission.autoGradeDetails.questionCuts.map((c) => ({ ...c }));
     }
+    if (submission.autoGradeDetails?.items && submission.autoGradeDetails.items.length > 0) {
+      return submission.autoGradeDetails.items.map((it, idx) => ({
+        questionIndex: idx,
+        questionNumber: idx + 1,
+        label: it.label || `Questão #${idx + 1}`,
+        startLine: it.sourceStartLine ?? null,
+        endLine: it.sourceEndLine ?? null,
+        source: it.cutSource || 'empty',
+      }));
+    }
     return [];
-  };
+  }, [submission.autoGradeDetails]);
 
-  const [draftCuts, setDraftCuts] = useState<AutoGradeQuestionCut[]>(buildInitialCuts);
+  const [draftCuts, setDraftCuts] = useState<AutoGradeQuestionCut[]>(() =>
+    submission.autoGradeDetails?.hasManualCuts ? savedCutsFallback : []
+  );
   const [cutsWereEditedManually, setCutsWereEditedManually] = useState<boolean>(
     Boolean(submission.autoGradeDetails?.hasManualCuts)
   );
@@ -164,30 +180,40 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
   const [pickStartLine, setPickStartLine] = useState<number | null>(null);
   const [focusedQuestionIdx, setFocusedQuestionIdx] = useState<number | null>(null);
 
-  // Atualiza cortes se o professor trocar a prova de referência e não tiver cortes manuais ativos
+  // Popula os cortes automaticamente ao ligar o flag (ou ao trocar prova sem cortes manuais ativos)
   useEffect(() => {
-    if (!cutsWereEditedManually && initialAutoDetails?.questionCuts) {
+    if (!showCuts) return;
+    if (cutsWereEditedManually && draftCuts.length > 0) return;
+    if (initialAutoDetails?.questionCuts && initialAutoDetails.questionCuts.length > 0) {
       setDraftCuts(initialAutoDetails.questionCuts.map((c) => ({ ...c })));
+      return;
     }
-  }, [initialAutoDetails, cutsWereEditedManually]);
+    if (draftCuts.length === 0 && savedCutsFallback.length > 0) {
+      setDraftCuts(savedCutsFallback.map((c) => ({ ...c })));
+    }
+  }, [showCuts, initialAutoDetails, cutsWereEditedManually, draftCuts.length, savedCutsFallback]);
 
   const livePreviewDetails = useMemo<AutoGradeDetails | null>(() => {
-    if (!showCuts || !activeAnswerKeySql || draftCuts.length === 0) return null;
-    return autoGradeStudentSubmission({
-      studentSql: normalizedContent,
-      answerKeySql: activeAnswerKeySql,
-      setupDatabaseScripts: classDbScripts,
-      strictness,
-      gradingOrigin: 'individual',
-      customQuestionCuts: draftCuts,
-      examTemplateSql: activeTemplateSql,
-    });
+    if (!showCuts || draftCuts.length === 0) return null;
+    try {
+      return autoGradeStudentSubmission({
+        studentSql: normalizedContent,
+        answerKeySql: activeAnswerKeySql,
+        setupDatabaseScripts: relevantSetupScripts,
+        strictness,
+        gradingOrigin: 'individual',
+        customQuestionCuts: draftCuts,
+        examTemplateSql: activeTemplateSql,
+      });
+    } catch {
+      return null;
+    }
   }, [
     showCuts,
     activeAnswerKeySql,
     draftCuts,
     normalizedContent,
-    classDbScripts,
+    relevantSetupScripts,
     strictness,
     activeTemplateSql,
   ]);
@@ -231,7 +257,6 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
   };
 
   const handleAssignDefaultLines = (qIdx: number) => {
-    // Sugere a linha logo após a questão anterior com corte, ou linha 1
     let suggested = 1;
     for (let i = qIdx - 1; i >= 0; i--) {
       const prevCut = draftCuts.find((c) => c.questionIndex === i);
@@ -261,17 +286,17 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
   };
 
   const handleApplyAndRegrade = async () => {
-    if (!onApplyCutsAndRegrade || !activeAnswerKeySql) return;
+    if (!onApplyCutsAndRegrade) return;
     setIsApplying(true);
     setApplyError('');
     try {
       const finalResult = autoGradeStudentSubmission({
         studentSql: normalizedContent,
         answerKeySql: activeAnswerKeySql,
-        setupDatabaseScripts: classDbScripts,
+        setupDatabaseScripts: relevantSetupScripts,
         strictness,
         gradingOrigin: 'individual',
-        ...(cutsWereEditedManually ? { customQuestionCuts: draftCuts } : {}),
+        ...(cutsWereEditedManually && draftCuts.length > 0 ? { customQuestionCuts: draftCuts } : {}),
         examTemplateSql: activeTemplateSql,
       });
       await onApplyCutsAndRegrade({
@@ -325,7 +350,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-5">
+    <div className="teacher-theme-scope fixed inset-0 z-[100000] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-5 animate-in fade-in duration-150">
       <div className="w-full max-w-6xl max-h-[92vh] flex flex-col rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] shadow-2xl overflow-hidden">
         {/* Cabeçalho */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--border-color)] bg-[var(--bg-primary)]/70">
@@ -346,13 +371,15 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
               </div>
               <p className="text-[11px] text-[var(--text-muted)] truncate">
                 {submission.title} • {totalLines} linha(s) •{' '}
-                {submission.submittedAt ? new Date(submission.submittedAt).toLocaleString('pt-BR') : 'Data não registrada'}
+                {submission.submittedAt
+                  ? new Date(submission.submittedAt).toLocaleString('pt-BR')
+                  : 'Data não registrada'}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Flag principal para exibir/ocultar cortes */}
+            {/* Flag principal para exibir/ocultar e editar cortes */}
             <button
               type="button"
               onClick={() => {
@@ -360,19 +387,19 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
                 setActivePickQuestionIdx(null);
                 setPickStartLine(null);
               }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer flex items-center gap-1.5 ${
                 showCuts
-                  ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/45 shadow-sm'
-                  : 'bg-[var(--bg-tertiary)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]'
+                  ? 'bg-cyan-600 text-white border-cyan-500 shadow-sm'
+                  : 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-color)] hover:border-cyan-500/50'
               }`}
               title="Alterna entre a visualização limpa da entrega inteira e os cortes de separação por questão"
             >
               {showCuts ? <Eye size={14} /> : <EyeOff size={14} />}
               <Scissors size={13} />
-              Exibir cortes das questões
+              <span>Exibir cortes das questões</span>
               <span
-                className={`ml-1 px-1.5 py-0.2 rounded text-[10px] font-bold ${
-                  showCuts ? 'bg-cyan-500 text-slate-950' : 'bg-black/25 text-[var(--text-muted)]'
+                className={`ml-1 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                  showCuts ? 'bg-white text-cyan-700' : 'bg-[var(--bg-primary)] text-[var(--text-muted)]'
                 }`}
               >
                 {showCuts ? 'ON' : 'OFF'}
@@ -382,7 +409,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
             <button
               type="button"
               onClick={handleCopySql}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border-color)] bg-[var(--bg-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1.5 transition"
+              className="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer flex items-center gap-1.5 transition"
               title="Copiar texto original completo"
             >
               {copied ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
@@ -392,7 +419,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-tertiary)] transition"
+              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition"
               title="Fechar"
             >
               <X size={18} />
@@ -404,7 +431,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
         {showCuts && (
           <div className="px-5 py-2.5 border-b border-[var(--border-color)] bg-[var(--bg-primary)]/40 flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              {examTemplates.length > 0 && (
+              {classExams.length > 0 && (
                 <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
                   <span>Gabarito:</span>
                   <select
@@ -412,7 +439,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
                     onChange={(e) => setSelectedExamId(e.target.value)}
                     className="px-2 py-1 rounded-md border border-[var(--border-color)] bg-[var(--bg-secondary)] text-[var(--text-primary)] text-xs"
                   >
-                    {examTemplates.map((ex) => (
+                    {classExams.map((ex) => (
                       <option key={ex.id} value={ex.id}>
                         {ex.title}
                       </option>
@@ -427,7 +454,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
                     key={lvl}
                     type="button"
                     onClick={() => setStrictness(lvl)}
-                    className={`px-2 py-0.5 rounded text-[11px] font-semibold transition ${
+                    className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer transition ${
                       strictness === lvl
                         ? 'bg-sky-500 text-slate-950'
                         : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -442,7 +469,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
                 <button
                   type="button"
                   onClick={handleRestoreAutomaticCuts}
-                  className="px-2.5 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-color)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 transition"
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-color)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer flex items-center gap-1 transition"
                   title="Recalcula os cortes automáticos descartando ajustes manuais não aplicados"
                 >
                   <RotateCcw size={12} />
@@ -453,18 +480,18 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
 
             <div className="flex flex-wrap items-center gap-2">
               {livePreviewDetails && (
-                <div className="px-2.5 py-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 text-xs font-semibold text-emerald-300">
+                <div className="px-2.5 py-1 rounded-lg border border-emerald-500/35 bg-emerald-500/15 text-xs font-semibold text-emerald-400">
                   Prévia da Nota: {livePreviewDetails.score.toFixed(1)} / 100 •{' '}
                   {livePreviewDetails.passedQueries}/{livePreviewDetails.totalQueries} exata(s)
                 </div>
               )}
 
-              {onApplyCutsAndRegrade && activeAnswerKeySql && (
+              {onApplyCutsAndRegrade && draftCuts.length > 0 && (
                 <button
                   type="button"
                   onClick={handleApplyAndRegrade}
                   disabled={isApplying}
-                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white flex items-center gap-1.5 transition shadow-sm"
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white cursor-pointer flex items-center gap-1.5 transition shadow-sm"
                 >
                   {isApplying ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
                   Aplicar Cortes & Recorrigir
@@ -475,7 +502,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
         )}
 
         {activePickQuestionIdx !== null && showCuts && (
-          <div className="px-5 py-2 bg-cyan-500/15 border-b border-cyan-500/35 text-xs text-cyan-200 flex items-center justify-between gap-2">
+          <div className="px-5 py-2 bg-cyan-600/20 border-b border-cyan-500/40 text-xs text-cyan-200 flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 font-medium">
               <Crosshair size={14} className="text-cyan-300" />
               {pickStartLine === null
@@ -488,7 +515,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
                 setActivePickQuestionIdx(null);
                 setPickStartLine(null);
               }}
-              className="px-2 py-0.5 rounded bg-black/30 text-[11px] hover:bg-black/50 transition"
+              className="px-2 py-0.5 rounded bg-black/30 text-[11px] hover:bg-black/50 cursor-pointer transition"
             >
               Cancelar seleção
             </button>
@@ -577,7 +604,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
 
           {/* Painel lateral de edição dos cortes (visível quando showCuts = ON) */}
           {showCuts && (
-            <div className="w-full lg:w-[360px] xl:w-[390px] shrink-0 border-t lg:border-t-0 lg:border-l border-[var(--border-color)] bg-[var(--bg-secondary)] flex flex-col max-h-[42vh] lg:max-h-none">
+            <div className="w-full lg:w-[375px] xl:w-[405px] shrink-0 border-t lg:border-t-0 lg:border-l border-[var(--border-color)] bg-[var(--bg-secondary)] flex flex-col max-h-[45vh] lg:max-h-none">
               <div className="px-4 py-2.5 border-b border-[var(--border-color)] bg-[var(--bg-primary)]/40">
                 <div className="text-xs font-bold text-[var(--text-primary)] flex items-center justify-between">
                   <span>Separação por Questão ({draftCuts.length})</span>
@@ -586,14 +613,14 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
                   )}
                 </div>
                 <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                  Ajuste as linhas inicial/final ou clique no ícone de mira para marcar no código.
+                  Use - / +, digite as linhas ou clique na mira para marcar direto no código.
                 </p>
               </div>
 
               <div className="flex-1 overflow-y-auto p-3 space-y-2">
                 {draftCuts.length === 0 ? (
                   <div className="p-4 rounded-xl border border-dashed border-[var(--border-color)] text-center text-xs text-[var(--text-muted)]">
-                    Nenhum gabarito de prova vinculado para mapear as questões desta entrega.
+                    Nenhum corte detectado para esta entrega.
                   </div>
                 ) : (
                   draftCuts.map((cut) => {
@@ -601,6 +628,8 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
                     const hasRange = cut.startLine !== null && cut.endLine !== null;
                     const previewItem = livePreviewDetails?.items[cut.questionIndex];
                     const isPickingThis = activePickQuestionIdx === cut.questionIndex;
+                    const sLine = cut.startLine ?? 1;
+                    const eLine = cut.endLine ?? sLine;
 
                     return (
                       <div
@@ -609,7 +638,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
                           isPickingThis
                             ? 'border-cyan-400 bg-cyan-500/10'
                             : focusedQuestionIdx === cut.questionIndex
-                            ? 'border-[var(--accent-primary)] bg-[var(--bg-tertiary)]'
+                            ? 'border-[var(--accent-primary)] bg-[var(--bg-surface)]'
                             : 'border-[var(--border-color)] bg-[var(--bg-primary)]/50'
                         }`}
                       >
@@ -617,7 +646,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
                           <button
                             type="button"
                             onClick={() => scrollToQuestionLine(cut)}
-                            className="flex items-center gap-1.5 text-left min-w-0"
+                            className="flex items-center gap-1.5 text-left min-w-0 cursor-pointer"
                           >
                             <span className={`px-2 py-0.5 rounded text-[11px] font-bold border ${p.badge}`}>
                               Q{cut.questionNumber}
@@ -643,42 +672,74 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
                         </div>
 
                         {hasRange ? (
-                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                            <label className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
-                              <span>Início:</span>
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            {/* Stepper Início */}
+                            <div className="flex items-center gap-0.5 text-[11px] text-[var(--text-secondary)]">
+                              <span className="mr-1">Início:</span>
+                              <button
+                                type="button"
+                                onClick={() => updateCutBounds(cut.questionIndex, sLine - 1, eLine)}
+                                className="p-0.5 rounded border border-[var(--border-color)] bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                                title="Recuar linha inicial (-1)"
+                              >
+                                <Minus size={11} />
+                              </button>
                               <input
                                 type="number"
                                 min={1}
                                 max={totalLines}
-                                value={cut.startLine ?? 1}
-                                onChange={(e) =>
-                                  updateCutBounds(
-                                    cut.questionIndex,
-                                    Number(e.target.value) || 1,
-                                    cut.endLine ?? Number(e.target.value) ?? 1
-                                  )
-                                }
-                                className="w-14 px-1.5 py-0.5 rounded border border-[var(--border-color)] bg-[var(--bg-secondary)] text-[var(--text-primary)] text-xs font-mono"
+                                value={sLine}
+                                onChange={(e) => {
+                                  const raw = parseInt(e.target.value, 10);
+                                  if (!Number.isNaN(raw)) {
+                                    updateCutBounds(cut.questionIndex, raw, Math.max(raw, eLine));
+                                  }
+                                }}
+                                className="w-12 px-1 py-0.5 rounded border border-[var(--border-color)] bg-[var(--bg-secondary)] text-[var(--text-primary)] text-xs font-mono text-center"
                               />
-                            </label>
+                              <button
+                                type="button"
+                                onClick={() => updateCutBounds(cut.questionIndex, sLine + 1, Math.max(sLine + 1, eLine))}
+                                className="p-0.5 rounded border border-[var(--border-color)] bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                                title="Avançar linha inicial (+1)"
+                              >
+                                <Plus size={11} />
+                              </button>
+                            </div>
 
-                            <label className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
-                              <span>Fim:</span>
+                            {/* Stepper Fim */}
+                            <div className="flex items-center gap-0.5 text-[11px] text-[var(--text-secondary)]">
+                              <span className="mr-1">Fim:</span>
+                              <button
+                                type="button"
+                                onClick={() => updateCutBounds(cut.questionIndex, sLine, Math.max(sLine, eLine - 1))}
+                                className="p-0.5 rounded border border-[var(--border-color)] bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                                title="Recuar linha final (-1)"
+                              >
+                                <Minus size={11} />
+                              </button>
                               <input
                                 type="number"
-                                min={cut.startLine ?? 1}
+                                min={sLine}
                                 max={totalLines}
-                                value={cut.endLine ?? cut.startLine ?? 1}
-                                onChange={(e) =>
-                                  updateCutBounds(
-                                    cut.questionIndex,
-                                    cut.startLine ?? 1,
-                                    Number(e.target.value) || cut.startLine || 1
-                                  )
-                                }
-                                className="w-14 px-1.5 py-0.5 rounded border border-[var(--border-color)] bg-[var(--bg-secondary)] text-[var(--text-primary)] text-xs font-mono"
+                                value={eLine}
+                                onChange={(e) => {
+                                  const raw = parseInt(e.target.value, 10);
+                                  if (!Number.isNaN(raw)) {
+                                    updateCutBounds(cut.questionIndex, sLine, raw);
+                                  }
+                                }}
+                                className="w-12 px-1 py-0.5 rounded border border-[var(--border-color)] bg-[var(--bg-secondary)] text-[var(--text-primary)] text-xs font-mono text-center"
                               />
-                            </label>
+                              <button
+                                type="button"
+                                onClick={() => updateCutBounds(cut.questionIndex, sLine, eLine + 1)}
+                                className="p-0.5 rounded border border-[var(--border-color)] bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                                title="Avançar linha final (+1)"
+                              >
+                                <Plus size={11} />
+                              </button>
+                            </div>
 
                             <div className="ml-auto flex items-center gap-1">
                               <button
@@ -687,10 +748,10 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
                                   setActivePickQuestionIdx(isPickingThis ? null : cut.questionIndex);
                                   setPickStartLine(null);
                                 }}
-                                className={`p-1 rounded border text-[11px] transition ${
+                                className={`p-1 rounded border text-[11px] cursor-pointer transition ${
                                   isPickingThis
                                     ? 'bg-cyan-500 text-slate-950 border-cyan-400'
-                                    : 'border-[var(--border-color)] text-[var(--text-secondary)] hover:text-cyan-300'
+                                    : 'border-[var(--border-color)] text-[var(--text-secondary)] hover:text-cyan-400'
                                 }`}
                                 title="Selecionar linhas clicando no código"
                               >
@@ -700,7 +761,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
                               <button
                                 type="button"
                                 onClick={() => updateCutBounds(cut.questionIndex, null, null)}
-                                className="p-1 rounded border border-[var(--border-color)] text-[var(--text-muted)] hover:text-rose-400 hover:border-rose-500/40 transition"
+                                className="p-1 rounded border border-[var(--border-color)] text-[var(--text-muted)] hover:text-rose-400 hover:border-rose-500/40 cursor-pointer transition"
                                 title="Marcar questão como vazia / não respondida"
                               >
                                 <Ban size={12} />
@@ -715,7 +776,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
                             <button
                               type="button"
                               onClick={() => handleAssignDefaultLines(cut.questionIndex)}
-                              className="px-2 py-0.5 rounded border border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 text-[11px] font-medium flex items-center gap-1 transition"
+                              className="px-2 py-0.5 rounded border border-sky-500/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20 text-[11px] font-medium cursor-pointer flex items-center gap-1 transition"
                             >
                               <PlusCircle size={11} />
                               Atribuir linhas

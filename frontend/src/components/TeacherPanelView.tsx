@@ -86,6 +86,7 @@ import { StudentMonitorModal } from './StudentMonitorModal';
 import { ExamGradingModal } from './ExamGradingModal';
 import { SubmissionOriginalViewerModal } from './SubmissionOriginalViewerModal';
 import { ExamResultsAnalyticsModal } from './ExamResultsAnalyticsModal';
+import { ExamPlagiarismModal } from './ExamPlagiarismModal';
 import { ExamLiveProgressPanel } from './ExamLiveProgressPanel';
 import { countExpectedExamQuestions } from '../utils/examProgress';
 import {
@@ -248,6 +249,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   const [examLogs, setExamLogs] = useState<ExamAuditLogItem[]>([]);
   const [isExamLogsModalOpen, setIsExamLogsModalOpen] = useState(false);
   const [analyticsSessionId, setAnalyticsSessionId] = useState<string | null>(null);
+  const [plagiarismSessionId, setPlagiarismSessionId] = useState<string | null>(null);
   const [batchGradeSessionId, setBatchGradeSessionId] = useState<string | null>(null);
   const [batchGradeExamId, setBatchGradeExamId] = useState<string>('');
   const [batchGradeAnswerKeySql, setBatchGradeAnswerKeySql] = useState<string>('');
@@ -1798,6 +1800,11 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   const analyticsExamProcess = useMemo(
     () => mergedExamProcesses.find((p) => p.id === analyticsSessionId) || null,
     [mergedExamProcesses, analyticsSessionId]
+  );
+
+  const plagiarismExamProcess = useMemo(
+    () => mergedExamProcesses.find((p) => p.id === plagiarismSessionId) || null,
+    [mergedExamProcesses, plagiarismSessionId]
   );
 
   const actorInfo = useMemo(
@@ -3907,6 +3914,18 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                               <span className="material-symbols-outlined text-[14px]">analytics</span>
                               <span>Resultados &amp; PDF</span>
                             </button>
+
+                            {activeSelectedExamProcess.studentGroups.length >= 2 && (
+                              <button
+                                type="button"
+                                onClick={() => setPlagiarismSessionId(activeSelectedExamProcess.id)}
+                                title="Verificar similaridade/plágio entre as entregas dos alunos"
+                                className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/35 text-[11px] font-bold cursor-pointer flex items-center gap-1.5 transition-colors"
+                              >
+                                <span className="material-symbols-outlined text-[14px]">plagiarism</span>
+                                <span>Verificar Plágios</span>
+                              </button>
+                            )}
 
                             <button
                               type="button"
@@ -6402,7 +6421,8 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
       {viewingOriginalSubmission && user && (
         <SubmissionOriginalViewerModal
           submission={viewingOriginalSubmission}
-          classMaterials={materials}
+          classExams={classExamMaterials}
+          classDatabaseScripts={classDbMaterials}
           onClose={() => setViewingOriginalSubmission(null)}
           onApplyCutsAndRegrade={async ({
             submission: targetSub,
@@ -6474,6 +6494,20 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
             setViewingSubmission(sub);
           }}
           onPublishAllGrades={handlePublishAllGrades}
+          onOpenPlagiarism={() => {
+            const targetId = analyticsExamProcess.id;
+            setAnalyticsSessionId(null);
+            setPlagiarismSessionId(targetId);
+          }}
+        />
+      )}
+
+      {/* MODAL DE DETECÇÃO CRUZADA DE PLÁGIO (ARQUIVO COMPLETO E SOMENTE RESPOSTAS) */}
+      {plagiarismExamProcess && selectedClass && (
+        <ExamPlagiarismModal
+          examProcess={plagiarismExamProcess}
+          className={selectedClass.name}
+          onClose={() => setPlagiarismSessionId(null)}
         />
       )}
 

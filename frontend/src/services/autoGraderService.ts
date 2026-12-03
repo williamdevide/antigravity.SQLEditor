@@ -1164,6 +1164,57 @@ export interface AutoGradeStudentParams {
 }
 
 /**
+ * Filtra e deduplica scripts de criação de banco de dados mantendo apenas os BDs efetivamente
+ * referenciados por comandos USE da prova/gabarito (evita carregar bancos pesados de outras aulas).
+ */
+export function selectRelevantSetupScripts(
+  setupScriptsSql: string[],
+  referenceSqls: string[]
+): string[] {
+  const uniqueScripts: string[] = [];
+  const seenNormalized = new Set<string>();
+  for (const raw of setupScriptsSql || []) {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) continue;
+    const key = trimmed.replace(/\s+/g, ' ');
+    if (seenNormalized.has(key)) continue;
+    seenNormalized.add(key);
+    uniqueScripts.push(raw);
+  }
+  if (uniqueScripts.length <= 1) return uniqueScripts;
+
+  const referencedDbs: string[] = [];
+  for (const refSql of referenceSqls || []) {
+    const matches = Array.from((refSql || '').matchAll(/\bUSE\s+`?([a-zA-Z0-9_]+)`?/gi));
+    for (const m of matches) {
+      const db = (m[1] || '').toLowerCase();
+      if (db && !referencedDbs.includes(db)) referencedDbs.push(db);
+    }
+    if (referencedDbs.length > 0) break;
+  }
+
+  if (referencedDbs.length === 0) return uniqueScripts;
+
+  const picked: string[] = [];
+  const pickedSet = new Set<string>();
+  for (const dbName of referencedDbs) {
+    const match = uniqueScripts.find((script) => {
+      const declRegex = new RegExp(
+        `\\b(?:CREATE\\s+DATABASE(?:\\s+IF\\s+NOT\\s+EXISTS)?|USE)\\s+\`?${dbName}\`?\\b`,
+        'i'
+      );
+      return declRegex.test(script) || script.toLowerCase().includes(dbName);
+    });
+    if (match && !pickedSet.has(match)) {
+      pickedSet.add(match);
+      picked.push(match);
+    }
+  }
+
+  return picked.length > 0 ? picked : uniqueScripts;
+}
+
+/**
  * Corrige automaticamente o código SQL do aluno comparando-o com o Gabarito SQL oficial,
  * eliminando todos os comentários de ambos antes de executar e pontuando de 0 a 100
  * com pesos iguais por questão, cortes por questão alinhados e análise proporcional de acertos parciais.
@@ -1174,11 +1225,16 @@ export function autoGradeStudentSubmission(params: AutoGradeStudentParams): Auto
   const rawStud = filterLegacyExampleTabBlocks(params.studentSql || '');
   const rawLines = rawStud.split('\n');
   const cleanKeySql = stripSqlComments(params.answerKeySql || '');
+  const relevantSetupScripts = selectRelevantSetupScripts(params.setupDatabaseScripts, [
+    params.answerKeySql || '',
+    params.examTemplateSql || '',
+    params.studentSql || '',
+  ]);
 
   // Sem gabarito oficial: valida execução sem erro com escala 0–100 e pesos iguais por comando
   if (!cleanKeySql) {
     const studPieces = parseExecutableStatementsWithLines(rawStud);
-    const studRes = executePreParsedStatementsIsolated(params.setupDatabaseScripts, studPieces);
+    const studRes = executePreParsedStatementsIsolated(relevantSetupScripts, studPieces);
     if (studRes.length === 0) {
       const emptyCut: AutoGradeQuestionCut = {
         questionIndex: 0,
@@ -1280,7 +1336,7 @@ export function autoGradeStudentSubmission(params: AutoGradeStudentParams): Auto
     };
   }
 
-  const expectedResults = executeSqlScriptIsolated(params.setupDatabaseScripts, cleanKeySql);
+  const expectedResults = executeSqlScriptIsolated(relevantSetupScripts, cleanKeySql);
   if (expectedResults.length === 0) {
     return {
       totalQueries: 0,
@@ -1428,7 +1484,7 @@ export function autoGradeStudentSubmission(params: AutoGradeStudentParams): Auto
           .map((_, idx) => idx)
           .filter((idx) => !populatedIndices.has(idx));
         const trailingExec = executePreParsedStatementsIsolated(
-          params.setupDatabaseScripts,
+          relevantSetupScripts,
           trailingPieces
         );
         const aligned = alignStatementsSemantically(expectedResults, trailingExec, remainingQs);
@@ -1473,7 +1529,7 @@ export function autoGradeStudentSubmission(params: AutoGradeStudentParams): Auto
           : rawStud;
       const unanchoredPieces = parseExecutableStatementsWithLines(sourceForParsing);
       const unanchoredExec = executePreParsedStatementsIsolated(
-        params.setupDatabaseScripts,
+        relevantSetupScripts,
         unanchoredPieces
       );
       const aligned = alignStatementsSemantically(expectedResults, unanchoredExec);
@@ -1510,7 +1566,7 @@ export function autoGradeStudentSubmission(params: AutoGradeStudentParams): Auto
 
   const executedAll =
     orderedPieces.length > 0
-      ? executePreParsedStatementsIsolated(params.setupDatabaseScripts, orderedPieces)
+      ? executePreParsedStatementsIsolated(relevantSetupScripts, orderedPieces)
       : [];
 
   const items: AutoGradeQueryDetail[] = expectedResults.map((exp, idx) => {

@@ -82,6 +82,37 @@ export interface ExamProcessForAnalytics {
 }
 
 export type GradeColorTier = 'high' | 'medium' | 'low';
+export type StudentSortMode = 'alpha' | 'ranking';
+
+/**
+ * Ordena linhas de rendimento de alunos por ordem alfabética (A–Z)
+ * ou ranking (maior nota para menor, mantendo pendentes e N/E ao final).
+ */
+export function sortStudentResultRows(
+  rows: StudentExamResultRow[],
+  mode: StudentSortMode
+): StudentExamResultRow[] {
+  const copy = [...(rows || [])];
+  if (mode === 'alpha') {
+    return copy.sort((a, b) => compareNamesPtBr(a.studentName, b.studentName));
+  }
+
+  return copy.sort((a, b) => {
+    const rankGroup = (r: StudentExamResultRow): number => {
+      if (r.delivered && r.graded && typeof r.totalScore === 'number') return 0;
+      if (r.delivered) return 1;
+      return 2;
+    };
+    const ga = rankGroup(a);
+    const gb = rankGroup(b);
+    if (ga !== gb) return ga - gb;
+    if (ga === 0) {
+      const diff = (b.totalScore ?? 0) - (a.totalScore ?? 0);
+      if (Math.abs(diff) > 0.001) return diff;
+    }
+    return compareNamesPtBr(a.studentName, b.studentName);
+  });
+}
 
 /**
  * Classifica a nota (0–100) em faixas de cor:

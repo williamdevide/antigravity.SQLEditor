@@ -64,6 +64,9 @@ const parser = await import(
 const examAnalytics = await import(
   pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/examAnalytics.ts')).href
 );
+const plagiarismDetector = await import(
+  pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/examPlagiarismDetector.ts')).href
+);
 const nameFormatter = await import(
   pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/studentNameFormatter.ts')).href
 );
@@ -1819,6 +1822,130 @@ await runTest('17.2 Otimizações de consumo Firebase (índices, IndexedDB, filt
     classesUpdateBlock.indexOf('resource.data.teacherId == request.auth.uid') <
       classesUpdateBlock.indexOf('isAdmin()')
   );
+});
+
+// ---------------------------------------------------------------------------
+// 18. Visualizador Original/Cortes, Detector de Plágio Dual e Ranking Individual
+// ---------------------------------------------------------------------------
+await runTest('18.1 selectRelevantSetupScripts isola BD da prova e SubmissionOriginalViewerModal usa z-[100000] e classExams', () => {
+  const dbEstetica = 'CREATE DATABASE db_estetica;\nUSE db_estetica;\nCREATE TABLE t1 (id INT);';
+  const dbRh = 'CREATE DATABASE db_rh;\nUSE db_rh;\nCREATE TABLE rh (id INT);';
+  const dbEcom = 'CREATE DATABASE db_ecommerce;\nUSE db_ecommerce;\nCREATE TABLE ped (id INT);';
+
+  const selected = autoGrader.selectRelevantSetupScripts(
+    [dbRh, dbEstetica, dbEstetica, dbEcom],
+    ['USE db_estetica;\nSELECT * FROM t1;']
+  );
+  assert.equal(selected.length, 1);
+  assert.ok(selected[0].includes('db_estetica'));
+
+  const viewerSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/SubmissionOriginalViewerModal.tsx'),
+    'utf8'
+  );
+  assert.ok(viewerSrc.includes('z-[100000]'));
+  assert.ok(viewerSrc.includes('teacher-theme-scope'));
+  assert.ok(viewerSrc.includes('classExams'));
+  assert.ok(viewerSrc.includes('classDatabaseScripts'));
+  assert.ok(viewerSrc.includes('Aplicar Cortes & Recorrigir'));
+});
+
+await runTest('18.2 examPlagiarismDetector compara Arquivo Completo vs Somente Respostas SQL e gera diff linha a linha', () => {
+  const templateHeader = `-- === ABA: prova ===\nUSE db_estetica;\n-- 1. Listar clientes\n\n\n-- 2. Contar pedidos\n`;
+  const sqlA = `${templateHeader}SELECT nome FROM clientes ORDER BY nome;\n\nSELECT COUNT(*) FROM pedidos;`;
+  // B copiou o arquivo completo quase idêntico de A
+  const sqlB = `${templateHeader}SELECT nome FROM clientes ORDER BY nome;\n\nSELECT COUNT(*) FROM pedidos;`;
+  // C mudou comentários e quebras de linha, mas escreveu respostas idênticas às de A e B
+  const sqlC = `-- Meu arquivo modificado\nSELECT nome FROM clientes ORDER BY nome;\nSELECT COUNT(*) FROM pedidos;`;
+  // D deixou prova praticamente em branco (sem respostas)
+  const sqlD = templateHeader;
+
+  const examProc = {
+    id: 'sess_plag_1',
+    label: 'Prova Teste Plágio',
+    status: 'ended',
+    startedAt: '2026-12-03T10:00:00Z',
+    maxScore: 100,
+    submissions: [],
+    studentGroups: [
+      { studentUid: 'uA', studentName: 'Alice', studentEmail: 'a@senai.br', latest: { id: 'sA', content: sqlA }, extras: [] },
+      { studentUid: 'uB', studentName: 'Bruno', studentEmail: 'b@senai.br', latest: { id: 'sB', content: sqlB }, extras: [] },
+      { studentUid: 'uC', studentName: 'Carla', studentEmail: 'c@senai.br', latest: { id: 'sC', content: sqlC }, extras: [] },
+      { studentUid: 'uD', studentName: 'Diego', studentEmail: 'd@senai.br', latest: { id: 'sD', content: sqlD }, extras: [] },
+    ],
+  };
+
+  const report = plagiarismDetector.analyzeExamPlagiarism(examProc);
+  assert.equal(report.analyzedStudentsCount, 4);
+
+  const rowA = report.rows.find((r) => r.studentUid === 'uA');
+  const rowC = report.rows.find((r) => r.studentUid === 'uC');
+  const rowD = report.rows.find((r) => r.studentUid === 'uD');
+
+  assert.equal(rowA?.fullFileBestMatch?.fullFileSimilarity, 100);
+  assert.equal(rowA?.answersOnlyBestMatch?.answersOnlySimilarity, 100);
+
+  // Carla alterou comentários/linhas (arquivo completo menor) mas manteve 100% nas respostas SQL
+  assert.ok((rowC?.answersOnlyBestMatch?.answersOnlySimilarity ?? 0) === 100);
+  assert.ok((rowC?.fullFileBestMatch?.fullFileSimilarity ?? 100) < 90);
+
+  // Diego não escreveu respostas SQL -> hasAnswers=false e 0% em respostas SQL
+  assert.equal(rowD?.hasAnswers, false);
+  assert.equal(rowD?.answersOnlyBestMatch?.answersOnlySimilarity, 0);
+
+  const diffAC = plagiarismDetector.computePairwisePlagiarismDiff(sqlA, sqlC);
+  assert.equal(diffAC.answersOnlySimilarity, 100);
+  assert.ok(diffAC.matchedAnswerLinesA.size >= 2);
+});
+
+await runTest('18.3 sortStudentResultRows ordena Alfabética vs Ranking e telas integram Ranking + Verificar Plágios', () => {
+  const mkRow = (uid, name, score, delivered = true, graded = true) => ({
+    studentUid: uid,
+    studentName: name,
+    studentEmail: `${uid}@senai.br`,
+    delivered,
+    graded,
+    gradePublished: graded,
+    totalScore: graded ? score : null,
+    submittedAt: delivered ? '2026-12-03T10:00:00Z' : null,
+    submissionId: delivered ? `sub_${uid}` : null,
+    submissionVersion: delivered ? 1 : 0,
+    submission: null,
+    questionScores: [],
+  });
+
+  const mixed = [
+    mkRow('1', 'Carlos', 60),
+    mkRow('2', 'Ana', 95),
+    mkRow('3', 'Diego', null, false, false),
+    mkRow('4', 'Bruno', 95),
+    mkRow('5', 'Eduardo', null, true, false),
+  ];
+
+  const alpha = examAnalytics.sortStudentResultRows(mixed, 'alpha');
+  assert.deepEqual(alpha.map((r) => r.studentName), ['Ana', 'Bruno', 'Carlos', 'Diego', 'Eduardo']);
+
+  const ranking = examAnalytics.sortStudentResultRows(mixed, 'ranking');
+  assert.deepEqual(ranking.map((r) => r.studentName), ['Ana', 'Bruno', 'Carlos', 'Eduardo', 'Diego']);
+
+  const analyticsSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/ExamResultsAnalyticsModal.tsx'),
+    'utf8'
+  );
+  const teacherSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'),
+    'utf8'
+  );
+  const plagiarismSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/ExamPlagiarismModal.tsx'),
+    'utf8'
+  );
+  assert.ok(analyticsSrc.includes('Ordem Alfabética (A–Z)'));
+  assert.ok(analyticsSrc.includes('Ranking (Maior → Menor)'));
+  assert.ok(analyticsSrc.includes('Verificar Plágios'));
+  assert.ok(teacherSrc.includes('Verificar Plágios'));
+  assert.ok(teacherSrc.includes('ExamPlagiarismModal'));
+  assert.ok(plagiarismSrc.includes('Somente Respostas SQL') && plagiarismSrc.includes('Arquivo Completo'));
 });
 
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);

@@ -4859,3 +4859,32 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
 **Ações Executadas:**
 1. Atualizado `documentation/promptHistory.md` com o registro do `Prompt 72`.
 2. Realizado `git add`, `git commit` e `git push` das alterações de visualização original/cortes e correção de alinhamento do corretor SQL para o repositório remoto no GitHub.
+
+---
+
+### Prompt 73
+> `/agente-orquestrador /grill-me /goal na tela que exibe a entrega original não estou conseguindo visualizar e editar os cortes de questões, tem o controle em cima mas não me permite mexer. também gostaria de uma opção para verificar plágios entre os alunos, quero uma opção especifica para isso, onde aparece cada aluno e a outra avaliação que mais se aproximou dela (quero opção considerando no coneudo do arquivo enunciados, linhas em branco e conteudo das respostas, e outra considerando só o conteudo das resposta (as 2 aparecem ao mesmo tempo). estudo onde isso fica melhor e desenvolva. quero tambem la na tela de Resultados, Gráficos & PDF ter a visão do Rendimento Individual dos Alunos por ordem alfabetica e por ordem da maior nota para a menor (como ranking)`
+
+**Decisões `/grill-me` aprovadas:**
+- **Verificador de Plágios:** Botão dedicado **Verificar Plágios** na barra da avaliação ao lado de **Resultados & PDF** (e atalho dentro de **Resultados, Gráficos & PDF**), comparando a última entrega de cada aluno da avaliação, com comparador visual lado a lado e exportação em PDF.
+- **Ordenação Alfabética / Ranking:** Seletor sincronizado `Ordem Alfabética (A–Z)` vs. `Ranking (Maior → Menor)` tanto no gráfico **Rendimento Individual por Aluno** (com medalhas/badges `#1`, `#2`, `#3` e pendentes/N/E ao final) quanto na **Tabela de Notas** e na exportação **PDF**.
+
+**Ações Executadas:**
+1. **Correção do Visualizador Original & Isolamento de BD (`autoGraderService.ts`, `SubmissionOriginalViewerModal.tsx`, `TeacherPanelView.tsx`):**
+   - Criada a função `selectRelevantSetupScripts` em `autoGraderService.ts` filtrando apenas o BD referenciado por `USE <db>` na prova/gabarito, eliminando a carga pesada de bancos de outras aulas.
+   - Corrigidas as props (`classExams` e `classDatabaseScripts`), o `z-[100000]` + `teacher-theme-scope` (acima do `ExamGradingModal`), a inicialização preguiçosa e preenchimento automático de `draftCuts` ao ligar **Exibir cortes das questões**, além de botões `-`/`+` (steppers) e edição livre em `Início` e `Fim`.
+2. **Detector de Plágio Dual (`examPlagiarismDetector.ts`, `ExamPlagiarismModal.tsx`):**
+   - Implementada análise cruzada exibindo simultaneamente **Arquivo Completo (Enunciados + Linhas em Branco + Respostas)** e **Somente Conteúdo das Respostas SQL**, com LCS + n-gramas + shingles, comparador visual linha a linha lado a lado e exportação de relatório em PDF.
+3. **Ordenação Alfabética vs. Ranking (`examAnalytics.ts`, `ExamResultsAnalyticsModal.tsx`):**
+   - Implementada `sortStudentResultRows` e integrado o alternador `Ordem Alfabética (A–Z)` / `Ranking (Maior → Menor)` no gráfico de Rendimento Individual, na Tabela de Notas e nos PDFs exportados.
+4. **Validação (`runQualityTests.mjs`, Vite Build & Auditoria Plágio):**
+   - Adicionados testes `18.1`, `18.2` e `18.3`: **63/63 aprovados**, build (`tsc -b && vite build`) concluído sem erros e verificação em leitura pura nos snapshots de I1DEV-A e I1DEV-B validada.
+
+---
+
+### Prompt 74
+> `publique no github`
+
+**Ações Executadas:**
+1. Registrado o `Prompt 74` em `documentation/promptHistory.md`.
+2. Executado `git add`, `git commit` e `git push` das alterações de correção do editor de cortes, detector dual de plágio e ordenação Alfabética/Ranking para `origin/main`.

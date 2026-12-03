@@ -5,7 +5,9 @@ import {
   filterFailedOrMissingRows,
   getGradeBadgeClasses,
   getGradeColorTier,
+  sortStudentResultRows,
   type ExamProcessForAnalytics,
+  type StudentSortMode,
 } from '../utils/examAnalytics';
 import { EXAM_AUDIT_ACTION_LABELS } from '../services/examAuditService';
 import type {
@@ -23,6 +25,7 @@ interface ExamResultsAnalyticsModalProps {
   onClose: () => void;
   onOpenSubmission: (submission: SavedScriptItem) => void;
   onPublishAllGrades?: (submissionIds: string[]) => Promise<void>;
+  onOpenPlagiarism?: () => void;
 }
 
 /**
@@ -38,9 +41,11 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
   onClose,
   onOpenSubmission,
   onPublishAllGrades,
+  onOpenPlagiarism,
 }) => {
   const [activeTab, setActiveTab] = useState<'table' | 'charts' | 'logs'>('table');
   const [tableFilter, setTableFilter] = useState<'all' | 'failed'>('all');
+  const [studentSortMode, setStudentSortMode] = useState<StudentSortMode>('alpha');
   const [isPublishingAll, setIsPublishingAll] = useState(false);
 
   const analytics = useMemo(
@@ -48,14 +53,19 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
     [examProcess, approvedMembers]
   );
 
+  const sortedAllRows = useMemo(
+    () => sortStudentResultRows(analytics.rows, studentSortMode),
+    [analytics.rows, studentSortMode]
+  );
+
   const failedOrMissingRows = useMemo(
-    () => filterFailedOrMissingRows(analytics.rows, 50),
-    [analytics.rows]
+    () => filterFailedOrMissingRows(sortedAllRows, 50),
+    [sortedAllRows]
   );
 
   const displayedTableRows = useMemo(
-    () => (tableFilter === 'failed' ? failedOrMissingRows : analytics.rows),
-    [tableFilter, failedOrMissingRows, analytics.rows]
+    () => (tableFilter === 'failed' ? failedOrMissingRows : sortedAllRows),
+    [tableFilter, failedOrMissingRows, sortedAllRows]
   );
 
   const acrossExams = useMemo(
@@ -85,7 +95,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
 
   const handleExportPdf = (mode: 'all' | 'failed' = 'all') => {
     const isFailedOnly = mode === 'failed';
-    const targetRows = isFailedOnly ? failedOrMissingRows : analytics.rows;
+    const targetRows = isFailedOnly ? failedOrMissingRows : sortedAllRows;
 
     if (isFailedOnly && targetRows.length === 0) {
       alert('Nenhum aluno ficou abaixo de 50 pontos ou sem entrega nesta avaliação.');
@@ -199,9 +209,11 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
     const headingText = isFailedOnly
       ? `Relatório de Reprovados (&lt; 50 pts) • ${escapeHtml(examProcess.label)}`
       : `Relatório de Resultados • ${escapeHtml(examProcess.label)}`;
+    const orderNote =
+      studentSortMode === 'ranking' ? ' • Ordem: Ranking (Maior → Menor)' : ' • Ordem: Alfabética (A–Z)';
     const filterSubtitleNote = isFailedOnly
-      ? ` • Filtro: Nota &lt; 50 (${gradedBelow50Count}) + Sem entrega (${missingCount}) = ${targetRows.length} aluno(s)`
-      : '';
+      ? ` • Filtro: Nota &lt; 50 (${gradedBelow50Count}) + Sem entrega (${missingCount}) = ${targetRows.length} aluno(s)${orderNote}`
+      : orderNote;
     const tableSectionTitle = isFailedOnly
       ? 'Alunos em Recuperação / Reprovados (&lt; 50 pts ou Sem entrega)'
       : 'Notas por Aluno e por Questão (Escala 0–100)';
@@ -324,6 +336,18 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                     ? 'Publicando...'
                     : `Publicar Notas (${draftSubmissionIds.length})`}
                 </span>
+              </button>
+            )}
+
+            {onOpenPlagiarism && (
+              <button
+                type="button"
+                onClick={onOpenPlagiarism}
+                title="Abrir auditoria cruzada de plágio e similaridade entre os alunos"
+                className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/35 text-xs font-bold cursor-pointer flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <span className="material-symbols-outlined text-[15px]">plagiarism</span>
+                <span>Verificar Plágios</span>
               </button>
             )}
 
@@ -470,11 +494,38 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                     <span>Reprovados &lt; 50 / Sem entrega ({failedOrMissingRows.length})</span>
                   </button>
                 </div>
-                {tableFilter === 'failed' && (
-                  <span className="text-[11px] text-[var(--text-muted)]">
-                    Exibindo apenas alunos com nota corrigida abaixo de 50 pts ou sem entrega registrada.
-                  </span>
-                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {tableFilter === 'failed' && (
+                    <span className="text-[11px] text-[var(--text-muted)]">
+                      Exibindo apenas nota &lt; 50 ou sem entrega.
+                    </span>
+                  )}
+                  <div className="inline-flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] p-0.5 gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setStudentSortMode('alpha')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                        studentSortMode === 'alpha'
+                          ? 'bg-purple-600 text-white shadow'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                      }`}
+                    >
+                      Ordem Alfabética (A–Z)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStudentSortMode('ranking')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                        studentSortMode === 'ranking'
+                          ? 'bg-amber-500 text-slate-950 shadow'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                      }`}
+                    >
+                      Ranking (Maior → Menor)
+                    </button>
+                  </div>
+                </div>
               </div>
 
               <div className="overflow-x-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)]">
@@ -728,16 +779,40 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
 
               {/* Gráfico 4: Rendimento Individual por Aluno */}
               <div className="p-4 rounded-2xl bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
                     <span className="material-symbols-outlined text-[16px] text-amber-400">
                       person_analytics
                     </span>
                     <span>Rendimento Individual por Aluno (Linha de Corte: 60 pts)</span>
                   </h4>
+                  <div className="inline-flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-0.5 gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setStudentSortMode('alpha')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                        studentSortMode === 'alpha'
+                          ? 'bg-purple-600 text-white shadow'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                      }`}
+                    >
+                      Ordem Alfabética (A–Z)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStudentSortMode('ranking')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                        studentSortMode === 'ranking'
+                          ? 'bg-amber-500 text-slate-950 shadow'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                      }`}
+                    >
+                      Ranking (Maior → Menor)
+                    </button>
+                  </div>
                 </div>
                 <div className="space-y-2">
-                  {analytics.rows.map((row) => {
+                  {sortedAllRows.map((row, idx) => {
                     const score = row.totalScore ?? 0;
                     const tier = getGradeColorTier(score);
                     const barColor = !row.delivered
@@ -757,8 +832,23 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                         : 'text-rose-400';
                     return (
                       <div key={row.studentUid} className="grid grid-cols-12 items-center gap-2 text-xs">
-                        <div className="col-span-4 sm:col-span-3 truncate font-medium text-[var(--text-primary)]">
-                          {row.studentName}
+                        <div className="col-span-4 sm:col-span-3 truncate font-medium text-[var(--text-primary)] flex items-center gap-1.5">
+                          {studentSortMode === 'ranking' && (
+                            <span
+                              className={`inline-flex items-center justify-center min-w-[26px] px-1 py-0.5 rounded text-[10px] font-black shrink-0 ${
+                                row.delivered && row.graded && idx === 0
+                                  ? 'bg-amber-400/20 text-amber-300 border border-amber-400/40'
+                                  : row.delivered && row.graded && idx === 1
+                                  ? 'bg-slate-400/20 text-slate-200 border border-slate-400/40'
+                                  : row.delivered && row.graded && idx === 2
+                                  ? 'bg-orange-500/20 text-orange-300 border border-orange-500/40'
+                                  : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-color)]'
+                              }`}
+                            >
+                              #{idx + 1}
+                            </span>
+                          )}
+                          <span className="truncate">{row.studentName}</span>
                         </div>
                         <div className="col-span-6 sm:col-span-7 relative h-4 rounded-full bg-[var(--bg-surface)] border border-[var(--border-color)] overflow-hidden">
                           {/* Linha de corte 60% */}
