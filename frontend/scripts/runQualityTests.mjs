@@ -1296,6 +1296,21 @@ await runTest('15.2 Painel Admin aplica alto contraste, plano real Blaze, Cloud 
   assert.ok(adminMonSrc.includes("displayMode === 'table'") && adminMonSrc.includes("displayMode === 'bars'") && adminMonSrc.includes("displayMode === 'line'"));
 });
 
+await runTest('15.3 Painel de turmas ampliado (max-w-[1780px]) e tabela de entregas compacta sem corte em Editar Correção', () => {
+  const teacherSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'),
+    'utf8'
+  );
+  assert.ok(teacherSrc.includes('max-w-[1780px]'));
+  assert.ok(teacherSrc.includes('lg:grid-cols-[260px_minmax(0,1fr)]'));
+  assert.ok(teacherSrc.includes('Entrega / Data'));
+  assert.ok(
+    teacherSrc.includes('Editar Correção') &&
+      teacherSrc.includes('Excluir Correção') &&
+      teacherSrc.includes('Excluir Entrega')
+  );
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

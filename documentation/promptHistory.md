@@ -4762,3 +4762,16 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Criado `InteractiveMetricsChart` com modos `Barras` (padrão), `Linha` e `Tabela`, rótulos nos picos, seleção automática do maior pico e painel de detalhes com navegação `‹`/`›`.
 4. **Testes (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionados testes `15.1` e `15.2` cobrindo a Cloud Function, o serviço oficial e o redesenho visual/gráficos.
+
+---
+
+### Prompt 68
+> `aumente a largura do painel ou diminua os botões, pois esta cortando o botão editar correção`
+
+**Ações Executadas:**
+1. **Ampliação do Painel & Coluna Útil (`frontend/src/components/TeacherPanelView.tsx`):**
+   - Container principal ampliado para `max-w-[1780px]` com grid `lg:grid-cols-[260px_minmax(0,1fr)] xl:grid-cols-[280px_minmax(0,1fr)]` e `min-w-0` nas colunas, liberando muito mais largura horizontal para as tabelas de entregas.
+2. **Tabela de Entregas Compacta (`frontend/src/components/TeacherPanelView.tsx`):**
+   - Unificadas `Entrega Mais Recente` e `Data/Hora` na coluna **`Entrega / Data`**, compactado os paddings (`px-3 py-2.5`) e botões de ação (`h-7 px-2 text-[10.5px] leading-none`, `Adic. (N)`), mantendo `Editar Correção`, `Excluir Correção` e `Excluir Entrega` visíveis lado a lado sem corte horizontal.
+3. **Testes (`frontend/scripts/runQualityTests.mjs`):**
+   - Adicionado teste `15.3` validando a nova largura útil, grid assimétrico, coluna `Entrega / Data` e preservação dos rótulos de ação.

@@ -2870,9 +2870,9 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
       </header>
 
       {/* Conteúdo Principal */}
-      <div className="flex-1 p-6 max-w-[1520px] w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Coluna Esquerda: Lista de Turmas (Mais estreita - 3 Colunas) */}
-        <div className="lg:col-span-3 space-y-4">
+      <div className="flex-1 p-4 sm:p-5 max-w-[1780px] w-full mx-auto grid grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)] xl:grid-cols-[280px_minmax(0,1fr)] gap-4 lg:gap-5">
+        {/* Coluna Esquerda: Lista de Turmas (Mais compacta para liberar largura útil ao painel) */}
+        <div className="space-y-4 min-w-0">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
               <span className="material-symbols-outlined text-[#0288D1] text-[18px]">school</span>
@@ -3007,7 +3007,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         </div>
 
         {/* Coluna Direita: Geral (Modo Normal) ou Detalhes, Modos e Materiais da Turma Selecionada */}
-        <div className="lg:col-span-9">
+        <div className="min-w-0">
           {isAdmin && isNormalGlobalSelected ? (
             <div className="bg-[var(--bg-surface)] border border-sky-500/40 rounded-3xl p-6 shadow-xl space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[var(--border-color)]">
@@ -3936,11 +3936,10 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                             <table className="w-full text-left text-xs">
                               <thead className="bg-[var(--bg-surface)] text-[var(--text-secondary)] uppercase text-[10px] font-bold border-b border-[var(--border-color)]">
                                 <tr>
-                                  <th className="px-4 py-3">Aluno</th>
-                                  <th className="px-4 py-3">Entrega Mais Recente</th>
-                                  <th className="px-4 py-3">Data/Hora</th>
-                                  <th className="px-4 py-3">Nota (0–100)</th>
-                                  <th className="px-4 py-3 text-right">Ações &amp; Correção</th>
+                                  <th className="px-3 py-2.5">Aluno</th>
+                                  <th className="px-3 py-2.5">Entrega / Data</th>
+                                  <th className="px-3 py-2.5 whitespace-nowrap">Nota (0–100)</th>
+                                  <th className="px-3 py-2.5 text-right whitespace-nowrap">Ações &amp; Correção</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-[var(--border-color)]">
@@ -3951,24 +3950,30 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                   return (
                                     <React.Fragment key={grp.studentUid}>
                                       <tr className="hover:bg-[var(--bg-hover)] transition-colors">
-                                        <td className="px-4 py-3">
-                                          <div className="font-semibold text-[var(--text-primary)] whitespace-nowrap">
+                                        <td className="px-3 py-2.5">
+                                          <div
+                                            className="font-semibold text-[var(--text-primary)] truncate max-w-[185px]"
+                                            title={formatStudentDisplayName(sub.authorName, sub.authorEmail)}
+                                          >
                                             {formatStudentDisplayName(sub.authorName, sub.authorEmail)}
                                           </div>
-                                          <div className="font-mono text-[10px] text-[var(--text-muted)] truncate max-w-[220px]">
+                                          <div
+                                            className="font-mono text-[10px] text-[var(--text-muted)] truncate max-w-[185px]"
+                                            title={grp.studentEmail}
+                                          >
                                             {grp.studentEmail}
                                           </div>
                                         </td>
-                                        <td className="px-4 py-3">
-                                          <div className="flex items-center gap-1.5 min-w-0">
+                                        <td className="px-3 py-2.5">
+                                          <div className="flex items-center gap-1 min-w-0 flex-wrap">
+                                            <span className="px-1.5 py-0.5 rounded bg-purple-500/15 border border-purple-500/30 text-purple-300 text-[10px] font-mono font-bold whitespace-nowrap shrink-0">
+                                              v{sub.submissionVersion || 1}
+                                            </span>
                                             <span
-                                              className="text-[var(--text-primary)] font-medium truncate max-w-[190px]"
+                                              className="text-[var(--text-primary)] font-medium truncate max-w-[145px]"
                                               title={sub.title}
                                             >
                                               {sub.title}
-                                            </span>
-                                            <span className="px-1.5 py-0.5 rounded bg-purple-500/15 border border-purple-500/30 text-purple-300 text-[10px] font-mono font-bold whitespace-nowrap shrink-0">
-                                              v{sub.submissionVersion || 1}
                                             </span>
                                             {sub.submittedInExtraTime && (
                                               <span
@@ -3987,20 +3992,20 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                               </span>
                                             )}
                                           </div>
+                                          <div className="text-[var(--text-muted)] font-mono text-[10px] mt-0.5 whitespace-nowrap">
+                                            {new Date(sub.submittedAt || sub.createdAt).toLocaleString('pt-BR')}
+                                          </div>
                                         </td>
-                                        <td className="px-4 py-3 text-[var(--text-muted)] font-mono text-[11px] whitespace-nowrap">
-                                          {new Date(sub.submittedAt || sub.createdAt).toLocaleString('pt-BR')}
-                                        </td>
-                                        <td className="px-4 py-3 whitespace-nowrap">
+                                        <td className="px-3 py-2.5 whitespace-nowrap">
                                           {graded ? (
-                                            <div className="inline-flex items-center gap-1.5 flex-wrap">
+                                            <div className="inline-flex items-center gap-1 flex-wrap">
                                               <span
-                                                className={`inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1 rounded-lg text-[11px] font-black border ${getGradeBadgeClasses(
+                                                className={`inline-flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded-lg text-[10.5px] font-black border ${getGradeBadgeClasses(
                                                   Number(sub.grade)
                                                 )}`}
                                               >
                                                 <span>{Number(sub.grade).toFixed(1)} / 100</span>
-                                                <span className="text-[9.5px] font-bold opacity-85 uppercase tracking-tight">
+                                                <span className="text-[9px] font-bold opacity-85 uppercase tracking-tight">
                                                   {sub.gradePublished ? '✓' : 'Rascunho'}
                                                 </span>
                                               </span>
@@ -4024,13 +4029,13 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                               )}
                                             </div>
                                           ) : (
-                                            <span className="inline-flex items-center whitespace-nowrap px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                                            <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-lg text-[10.5px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35">
                                               Em correção
                                             </span>
                                           )}
                                         </td>
-                                        <td className="px-4 py-3 text-right whitespace-nowrap">
-                                          <div className="flex items-center justify-end gap-1.5 flex-nowrap">
+                                        <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                                          <div className="inline-flex items-center justify-end gap-1 flex-nowrap">
                                             {grp.extras.length > 0 && (
                                               <button
                                                 type="button"
@@ -4040,24 +4045,25 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                     [grp.studentUid]: !prev[grp.studentUid],
                                                   }))
                                                 }
-                                                className="h-7 px-2.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 font-bold text-[11px] whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
+                                                title={`Ver ${grp.extras.length} entrega(s) anterior(es) deste aluno`}
+                                                className="h-7 px-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 font-bold text-[10.5px] leading-none whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
                                               >
-                                                <span className="material-symbols-outlined text-[14px]">
+                                                <span className="material-symbols-outlined text-[13px]">
                                                   {isExpanded ? 'expand_less' : 'history'}
                                                 </span>
-                                                <span>Adicionais ({grp.extras.length})</span>
+                                                <span>Adic. ({grp.extras.length})</span>
                                               </button>
                                             )}
                                             <button
                                               type="button"
                                               onClick={() => setViewingSubmission(sub)}
-                                              className={`h-7 px-2.5 rounded-lg text-white font-bold text-[11px] whitespace-nowrap cursor-pointer shadow-sm inline-flex items-center gap-1 transition-colors ${
+                                              className={`h-7 px-2 rounded-lg text-white font-bold text-[10.5px] leading-none whitespace-nowrap cursor-pointer shadow-sm inline-flex items-center gap-1 transition-colors ${
                                                 graded
                                                   ? 'bg-sky-600 hover:bg-sky-500'
                                                   : 'bg-purple-600 hover:bg-purple-500'
                                               }`}
                                             >
-                                              <span className="material-symbols-outlined text-[14px]">
+                                              <span className="material-symbols-outlined text-[13px]">
                                                 {graded ? 'edit_note' : 'grading'}
                                               </span>
                                               <span>{graded ? 'Editar Correção' : 'Corrigir'}</span>
@@ -4077,9 +4083,9 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                   }
                                                 }}
                                                 title="Excluir apenas a correção (mantém a entrega SQL do aluno)"
-                                                className="h-7 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 text-[11px] font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
+                                                className="h-7 px-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 text-[10.5px] leading-none font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
                                               >
-                                                <span className="material-symbols-outlined text-[14px]">ink_eraser</span>
+                                                <span className="material-symbols-outlined text-[13px]">ink_eraser</span>
                                                 <span>Excluir Correção</span>
                                               </button>
                                             )}
@@ -4114,9 +4120,9 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                 }
                                               }}
                                               title="Excluir entrega do aluno"
-                                              className="h-7 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-500/35 text-[11px] font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
+                                              className="h-7 px-2 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-500/35 text-[10.5px] leading-none font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
                                             >
-                                              <span className="material-symbols-outlined text-[14px]">delete</span>
+                                              <span className="material-symbols-outlined text-[13px]">delete</span>
                                               <span>Excluir Entrega</span>
                                             </button>
                                           </div>
@@ -4132,29 +4138,29 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                               key={extraSub.id}
                                               className="bg-[var(--bg-primary)]/60 hover:bg-[var(--bg-hover)] transition-colors"
                                             >
-                                              <td className="px-4 py-2.5 pl-8 text-[var(--text-muted)] text-[11px] whitespace-nowrap">
+                                              <td className="px-3 py-2 pl-6 text-[var(--text-muted)] text-[11px] whitespace-nowrap">
                                                 ↳ Envio anterior
                                               </td>
-                                              <td className="px-4 py-2.5">
-                                                <div className="flex items-center gap-1.5 min-w-0">
+                                              <td className="px-3 py-2">
+                                                <div className="flex items-center gap-1 min-w-0">
+                                                  <span className="px-1.5 py-0.5 rounded bg-zinc-500/15 text-[var(--text-muted)] text-[10px] font-mono whitespace-nowrap shrink-0">
+                                                    v{extraSub.submissionVersion || 1}
+                                                  </span>
                                                   <span
-                                                    className="text-[var(--text-secondary)] text-[11px] truncate max-w-[190px]"
+                                                    className="text-[var(--text-secondary)] text-[11px] truncate max-w-[145px]"
                                                     title={extraSub.title}
                                                   >
                                                     {extraSub.title}
                                                   </span>
-                                                  <span className="px-1.5 py-0.5 rounded bg-zinc-500/15 text-[var(--text-muted)] text-[10px] font-mono whitespace-nowrap shrink-0">
-                                                    v{extraSub.submissionVersion || 1}
-                                                  </span>
+                                                </div>
+                                                <div className="text-[var(--text-muted)] font-mono text-[10px] mt-0.5 whitespace-nowrap">
+                                                  {new Date(extraSub.submittedAt || extraSub.createdAt).toLocaleString('pt-BR')}
                                                 </div>
                                               </td>
-                                              <td className="px-4 py-2.5 text-[var(--text-muted)] font-mono text-[10.5px] whitespace-nowrap">
-                                                {new Date(extraSub.submittedAt || extraSub.createdAt).toLocaleString('pt-BR')}
-                                              </td>
-                                              <td className="px-4 py-2.5 whitespace-nowrap">
+                                              <td className="px-3 py-2 whitespace-nowrap">
                                                 {extraGraded ? (
                                                   <span
-                                                    className={`inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-0.5 rounded-lg text-[10.5px] font-black border ${getGradeBadgeClasses(
+                                                    className={`inline-flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded-lg text-[10.5px] font-black border ${getGradeBadgeClasses(
                                                       Number(extraSub.grade)
                                                     )}`}
                                                   >
@@ -4169,12 +4175,12 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                   </span>
                                                 )}
                                               </td>
-                                              <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                                                <div className="flex items-center justify-end gap-1.5 flex-nowrap">
+                                              <td className="px-3 py-2 text-right whitespace-nowrap">
+                                                <div className="inline-flex items-center justify-end gap-1 flex-nowrap">
                                                   <button
                                                     type="button"
                                                     onClick={() => setViewingSubmission(extraSub)}
-                                                    className={`h-7 px-2.5 rounded-lg font-bold text-[10.5px] whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors ${
+                                                    className={`h-7 px-2 rounded-lg font-bold text-[10.5px] leading-none whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors ${
                                                       extraGraded
                                                         ? 'bg-sky-600/20 hover:bg-sky-600 text-sky-300 hover:text-white border border-sky-500/35'
                                                         : 'bg-purple-600/20 hover:bg-purple-600 text-purple-300 hover:text-white border border-purple-500/35'
@@ -4194,7 +4200,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                         await handleClearSubmissionGrade(extraSub);
                                                       }}
                                                       title="Excluir apenas a correção"
-                                                      className="h-7 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 text-[10.5px] font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
+                                                      className="h-7 px-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 text-[10.5px] leading-none font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
                                                     >
                                                       <span className="material-symbols-outlined text-[13px]">ink_eraser</span>
                                                       <span>Excluir Correção</span>
@@ -4231,7 +4237,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                       }
                                                     }}
                                                     title="Excluir entrega anterior"
-                                                    className="h-7 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-500/35 text-[10.5px] font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
+                                                    className="h-7 px-2 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-500/35 text-[10.5px] leading-none font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 transition-colors"
                                                   >
                                                     <span className="material-symbols-outlined text-[13px]">delete</span>
                                                     <span>Excluir Entrega</span>
