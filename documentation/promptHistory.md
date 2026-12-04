@@ -5011,3 +5011,30 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
 1. Implementados em `frontend/src/services/autoGraderService.ts`: `normalizeCellValue`, `findExpectedColumnProjection`, `inferColumnMappingForPartialOverlap` e `projectRowsByColumnIndices`, integrados em `evaluateQuestionProportional` e `computeStatementAffinity` para `strictness === 'lenient'`.
 2. Adicionado teste `20.5` em `frontend/scripts/runQualityTests.mjs` validando coluna única extra, múltiplas colunas (`SELECT *`), combinação com erro de `WHERE`/`ORDER BY` e preservação inalterada dos modos `normal` e `strict`.
 3. Validado com `npm --prefix frontend run test:quality` (**73/73 aprovados**) e `npm --prefix frontend run build`.
+
+---
+
+### Prompt 82
+> `/agente-orquestrador /grill-me /goal implemente as seguintes alterações:
+> - no editar correção exiba o enunciado de cada questão
+> - na tela em que o aluno verifica sua correção (seu resultado) esta aparecendo 2 vezes cada enunciado, além disso não está exibindo alguns dos shapes de criterios (se acertou ou errou aquele item)
+> - revise as regras de correção no modo leve para ver se estão condizentes com os resultados.
+> - crie uma tela onde seja possível ver os critérios e pedágios de pontuação (quanto se perde) para cada erro.
+> - nas telas de editar correção e de visualizar correção mostre quanto foi descontado por cada erro individualmente em cada questão.`
+
+**Decisões `/grill-me` aprovadas:**
+- **Recalibração do Modo Leve:** Pesos equilibrados em `10% Verbo` / `15% Execução limpa` (erro de sintaxe mantendo +5% com teto de `65%` — nunca empata com execução limpa) / `45% Estrutura SQL` / `5% Colunas` / `25% Linhas de saída` (evita notas altas com `WHERE` errado retornando 0 linhas); trava de `15%` quando errou tabela e 0 linhas coincidem (`SELECT 1;`); mantendo `-0,5 pt` fixo para coluna(s) a mais.
+- **Acesso à Tela de Critérios & Pedágios:** Disponível tanto para professores (painel de Provas, modal *Corrigir Todas* e cabeçalho de *Editar Correção*) quanto para alunos (cabeçalho de *Ver Correção*).
+- **Correções Antigas vs Novas:** Enunciados deduplicados e contraste dos shapes corrigidos imediatamente inclusive em correções antigas, com resumo de desconto total nas antigas e detalhamento exato item a item nas novas/recorrigidas.
+
+**Ações Executadas:**
+1. **Deduplicação & Enunciados (`examPromptExtractor.ts`, `autoGraderService.ts`, `ExamGradingModal.tsx`):**
+   - Removida a concatenação `answerKeySql + examTemplateSql` em `autoGraderService.ts`, criada `deduplicatePromptText` para limpar repetições 2× inclusive em registros legados no Firestore e integrado o bloco `Enunciado da Questão` em `ExamGradingModal.tsx`.
+2. **Recalibração do Modo Leve, Shapes Completos & Descontos Reconciliados (`types/index.ts`, `autoGraderService.ts`):**
+   - Exportado `AUTO_GRADE_WEIGHTS_BY_STRICTNESS` como fonte única de verdade dos 3 níveis e gerados `criterionItems` com `deductedPoints` reconciliados (`maxPoints - Σ(deductedPoints) === earnedPoints`), garantindo emissão explícita de todos os shapes (`col_count`, `row_overlap` mesmo com 0 linhas ou erro de sintaxe).
+3. **Nova Tela de Critérios & Pedágios + Contraste (`GradingCriteriaModal.tsx`, `QuestionCriteriaBadges.tsx`, `StudentExamReviewModal.tsx`, `TeacherPanelView.tsx`, `index.css`):**
+   - Criado `GradingCriteriaModal.tsx` com abas Leve/Normal/Rigoroso e simulador dinâmico por peso da questão.
+   - Criado `QuestionCriteriaBadges.tsx` exibindo `(-X,X pt)` em cada item com perda nas telas de Editar Correção e Visualizar Correção.
+   - Separadas as cores de cards (`bg-*-950`) e shapes (`bg-*-500/1`) nos temas claro e bege em `index.css`.
+4. **Validação (`runQualityTests.mjs`):**
+   - Adicionada Seção 21 (`21.1`–`21.4`) e validado `npm --prefix frontend run test:quality` + `npm --prefix frontend run build`.

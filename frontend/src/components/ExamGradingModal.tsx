@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   autoGradeStudentSubmission,
   AUTO_GRADE_STRICTNESS_META,
@@ -6,6 +6,12 @@ import {
 import { gradeExamSubmission } from '../services/scriptService';
 import { formatStudentDisplayName } from '../utils/studentNameFormatter';
 import { getGradeBadgeClasses } from '../utils/examAnalytics';
+import {
+  extractExamQuestionPrompts,
+  findMatchingExamTemplateSql,
+} from '../utils/examPromptExtractor';
+import { GradingCriteriaModal } from './GradingCriteriaModal';
+import { QuestionCriteriaBadges } from './QuestionCriteriaBadges';
 import type {
   SavedScriptItem,
   AutoGradeDetails,
@@ -67,6 +73,23 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
     initialSubmission.autoGradeDetails?.strictness || 'normal'
   );
   const [isSaving, setIsSaving] = useState(false);
+  const [isCriteriaModalOpen, setIsCriteriaModalOpen] = useState(false);
+
+  const matchedExamTemplateSql = useMemo(() => {
+    const selectedExamObj = classExams.find((e) => e.id === selectedExamId);
+    return selectedExamObj?.content || findMatchingExamTemplateSql(currentSubmission, classExams);
+  }, [classExams, selectedExamId, currentSubmission]);
+
+  const questionPrompts = useMemo(() => {
+    if (!autoDetails || !autoDetails.items.length) return [];
+    return extractExamQuestionPrompts({
+      totalQuestions: autoDetails.items.length,
+      savedPrompts: autoDetails.items.map((it) => it.promptText),
+      examTemplateSql: matchedExamTemplateSql,
+      answerKeySql,
+      studentSql: currentSubmission.content,
+    });
+  }, [autoDetails, matchedExamTemplateSql, answerKeySql, currentSubmission.content]);
 
   const isCurrentlyGraded = typeof currentSubmission.grade === 'number' && Number.isFinite(currentSubmission.grade);
   const formattedStudentName = formatStudentDisplayName(
@@ -261,6 +284,16 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap justify-end">
+            <button
+              type="button"
+              onClick={() => setIsCriteriaModalOpen(true)}
+              title="Ver tabela de critérios e pedágios de pontuação (Leve, Normal e Rigoroso)"
+              className="px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[15px]">rule</span>
+              <span>Critérios &amp; Pedágios</span>
+            </button>
+
             {onOpenPlagiarismForStudent && currentSubmission.authorUid && (
               <button
                 type="button"
@@ -500,6 +533,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                     maxPts,
                     Math.max(0, Math.round(rawCurrentPts * 10) / 10)
                   );
+                  const promptText = (questionPrompts[idx] || item.promptText || '').trim();
 
                   const cardStyle =
                     status === 'correct'
@@ -595,6 +629,18 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                         </div>
                       </div>
 
+                      {/* Enunciado da Questão */}
+                      {promptText && (
+                        <div className="p-3 rounded-xl bg-[var(--bg-primary)]/85 border border-[var(--border-color)] space-y-1">
+                          <span className="block text-[10px] font-bold uppercase tracking-wider text-purple-300">
+                            Enunciado da Questão
+                          </span>
+                          <p className="text-xs text-[var(--text-primary)] leading-relaxed whitespace-pre-wrap">
+                            {promptText}
+                          </p>
+                        </div>
+                      )}
+
                       {/* Comparação lado a lado sem comentários com altura automaticamente igualada */}
                       {(item.studentSqlClean !== undefined || item.expectedSqlClean) && (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-stretch">
@@ -628,24 +674,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                         </span>
                       </div>
 
-                      {item.breakdown && item.breakdown.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {item.breakdown.map((b, bIdx) => (
-                            <span
-                              key={bIdx}
-                              className={`px-2 py-0.5 rounded-lg text-[10.5px] border ${
-                                b.startsWith('✓')
-                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                                  : b.startsWith('⚠')
-                                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
-                                  : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                              }`}
-                            >
-                              {b}
-                            </span>
-                          ))}
-                        </div>
-                      )}
+                      <QuestionCriteriaBadges item={item} maxPts={maxPts} currentPts={currentPts} />
                     </div>
                   );
                 })}
@@ -730,6 +759,16 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
           </div>
         </form>
       </div>
+
+      {isCriteriaModalOpen && (
+        <GradingCriteriaModal
+          initialStrictness={autoDetails?.strictness || selectedStrictness}
+          questionWeight={
+            autoDetails?.totalQueries ? 100 / Math.max(1, autoDetails.totalQueries) : 10
+          }
+          onClose={() => setIsCriteriaModalOpen(false)}
+        />
+      )}
     </div>
   );
 };

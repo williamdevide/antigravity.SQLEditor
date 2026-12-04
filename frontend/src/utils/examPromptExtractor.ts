@@ -33,6 +33,63 @@ function cleanBlockCommentText(block: string): string[] {
   return inner;
 }
 
+function normalizePromptLineKey(line: string): string {
+  return (line || '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * Remove duplicações em blocos de enunciado (incluindo registros legados em que o bloco inteiro
+ * ou linhas consecutivas foram inseridas 2x por concatenação de gabarito + prova).
+ */
+export function deduplicatePromptText(text?: string | null): string {
+  const raw = (text || '').trim();
+  if (!raw) return '';
+
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return '';
+
+  // Se o bloco completo foi repetido exatamente 2x (ex.: [A, B, A, B]), reduz para uma única cópia
+  if (lines.length >= 2 && lines.length % 2 === 0) {
+    const half = lines.length / 2;
+    let isHalfRepeated = true;
+    for (let i = 0; i < half; i++) {
+      if (normalizePromptLineKey(lines[i]) !== normalizePromptLineKey(lines[i + half])) {
+        isHalfRepeated = false;
+        break;
+      }
+    }
+    if (isHalfRepeated) {
+      return lines.slice(0, half).join('\n').trim();
+    }
+  }
+
+  // Remove linhas duplicadas preservando a ordem da primeira ocorrência
+  const seen = new Set<string>();
+  const uniqueLines: string[] = [];
+  for (const line of lines) {
+    const key = normalizePromptLineKey(line);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    uniqueLines.push(line);
+  }
+
+  return uniqueLines.join('\n').trim();
+}
+
+function appendUniquePromptLine(map: Map<number, string[]>, qNum: number, line: string): void {
+  const clean = (line || '').trim();
+  if (!clean) return;
+  if (!map.has(qNum)) map.set(qNum, []);
+  const arr = map.get(qNum)!;
+  const key = normalizePromptLineKey(clean);
+  if (!arr.some((existing) => normalizePromptLineKey(existing) === key)) {
+    arr.push(clean);
+  }
+}
+
 /**
  * Extrai enunciados das questões a partir de comentários SQL em arquivos de prova, gabarito ou entrega do aluno.
  * Passada A: numeração explícita ("Questão 1:", "Questão #2 - ...", "3) ...").
@@ -86,13 +143,13 @@ export function parseQuestionPromptsFromSql(
             if (qNum >= 1 && qNum <= count) {
               currentQuestionNum = qNum;
               if (!numberedPrompts.has(qNum)) numberedPrompts.set(qNum, []);
-              if (tail) numberedPrompts.get(qNum)!.push(tail);
+              if (tail) appendUniquePromptLine(numberedPrompts, qNum, tail);
               pendingCommentLines = [];
               continue;
             }
           }
           if (currentQuestionNum !== null) {
-            numberedPrompts.get(currentQuestionNum)!.push(cLine);
+            appendUniquePromptLine(numberedPrompts, currentQuestionNum, cLine);
           } else {
             pendingCommentLines.push(cLine);
           }
@@ -115,13 +172,13 @@ export function parseQuestionPromptsFromSql(
             if (qNum >= 1 && qNum <= count) {
               currentQuestionNum = qNum;
               if (!numberedPrompts.has(qNum)) numberedPrompts.set(qNum, []);
-              if (tail) numberedPrompts.get(qNum)!.push(tail);
+              if (tail) appendUniquePromptLine(numberedPrompts, qNum, tail);
               pendingCommentLines = [];
               continue;
             }
           }
           if (currentQuestionNum !== null) {
-            numberedPrompts.get(currentQuestionNum)!.push(cLine);
+            appendUniquePromptLine(numberedPrompts, currentQuestionNum, cLine);
           } else {
             pendingCommentLines.push(cLine);
           }
@@ -148,14 +205,14 @@ export function parseQuestionPromptsFromSql(
         if (qNum >= 1 && qNum <= count) {
           currentQuestionNum = qNum;
           if (!numberedPrompts.has(qNum)) numberedPrompts.set(qNum, []);
-          if (tail) numberedPrompts.get(qNum)!.push(tail);
+          if (tail) appendUniquePromptLine(numberedPrompts, qNum, tail);
           pendingCommentLines = [];
           continue;
         }
       }
 
       if (currentQuestionNum !== null) {
-        numberedPrompts.get(currentQuestionNum)!.push(cleanLine);
+        appendUniquePromptLine(numberedPrompts, currentQuestionNum, cleanLine);
       } else {
         pendingCommentLines.push(cleanLine);
       }
@@ -222,10 +279,10 @@ export function extractExamQuestionPrompts(params: {
 
   const resolved: string[] = [];
   for (let i = 0; i < count; i++) {
-    const saved = (params.savedPrompts?.[i] || '').trim();
-    const tpl = (fromTemplate[i] || '').trim();
-    const key = (fromAnswerKey[i] || '').trim();
-    const stud = (fromStudent[i] || '').trim();
+    const saved = deduplicatePromptText(params.savedPrompts?.[i]);
+    const tpl = deduplicatePromptText(fromTemplate[i]);
+    const key = deduplicatePromptText(fromAnswerKey[i]);
+    const stud = deduplicatePromptText(fromStudent[i]);
     resolved.push(saved || tpl || key || stud || '');
   }
   return resolved;

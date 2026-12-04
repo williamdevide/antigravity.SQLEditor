@@ -3,6 +3,7 @@ import { registerMySQLFunctions, preprocessSqlQuery } from './mysqlFunctions';
 import { parseSqlStatementsWithRanges } from './sqlStatementParser';
 import { extractExamQuestionPrompts } from '../utils/examPromptExtractor';
 import type {
+  AutoGradeCriterionItem,
   AutoGradeDetails,
   AutoGradeQueryDetail,
   AutoGradeQuestionCut,
@@ -11,6 +12,62 @@ import type {
   QuestionCutSource,
   SavedScriptItem,
 } from '../types';
+
+export interface AutoGradeStrictnessWeights {
+  verb: number;
+  noError: number;
+  structure: number;
+  structureFallback: number;
+  cols: number;
+  rows: number;
+  maxPartial: number;
+  syntaxErrorBonus: number;
+  syntaxErrorCap: number | null;
+  wrongTableZeroRowsCap: number;
+  extraColumnsFixedPenalty: number | null;
+}
+
+export const AUTO_GRADE_WEIGHTS_BY_STRICTNESS: Record<AutoGradeStrictness, AutoGradeStrictnessWeights> = {
+  lenient: {
+    verb: 0.1,
+    noError: 0.15,
+    structure: 0.45,
+    structureFallback: 0.25,
+    cols: 0.05,
+    rows: 0.25,
+    maxPartial: 0.95,
+    syntaxErrorBonus: 0.05,
+    syntaxErrorCap: 0.65,
+    wrongTableZeroRowsCap: 0.15,
+    extraColumnsFixedPenalty: 0.5,
+  },
+  normal: {
+    verb: 0.1,
+    noError: 0.15,
+    structure: 0.4,
+    structureFallback: 0.2,
+    cols: 0.1,
+    rows: 0.25,
+    maxPartial: 0.95,
+    syntaxErrorBonus: 0,
+    syntaxErrorCap: null,
+    wrongTableZeroRowsCap: 0.15,
+    extraColumnsFixedPenalty: null,
+  },
+  strict: {
+    verb: 0.05,
+    noError: 0.1,
+    structure: 0.3,
+    structureFallback: 0.1,
+    cols: 0.15,
+    rows: 0.4,
+    maxPartial: 0.85,
+    syntaxErrorBonus: 0,
+    syntaxErrorCap: 0.35,
+    wrongTableZeroRowsCap: 0.15,
+    extraColumnsFixedPenalty: null,
+  },
+};
 
 export interface AutoGradeStrictnessMeta {
   id: AutoGradeStrictness;
@@ -24,21 +81,21 @@ export const AUTO_GRADE_STRICTNESS_META: Record<AutoGradeStrictness, AutoGradeSt
     id: 'lenient',
     label: 'Leve',
     description:
-      'Valoriza ao máximo a estrutura SQL e o raciocínio desenvolvido pelo aluno, tolerando pequenos erros de sintaxe e descontando apenas 0,5 pt quando exibir coluna(s) a mais.',
+      'Valoriza estrutura SQL (45%) + saída (25%), aceita erros leves de sintaxe (teto 65%) e desconta só 0,5 pt fixo ao exibir coluna(s) a mais.',
     badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
   },
   normal: {
     id: 'normal',
     label: 'Normal',
     description:
-      'Critério padrão equilibrado entre verbo SQL, execução limpa, estrutura e sobreposição de resultados.',
+      'Critério padrão equilibrado entre verbo (10%), execução limpa (15%), estrutura (40%), colunas (10%) e saída (25%).',
     badgeClass: 'bg-purple-500/15 text-purple-300 border-purple-500/35',
   },
   strict: {
     id: 'strict',
     label: 'Rigoroso',
     description:
-      'Exige execução limpa e saída fiel ao gabarito; aplica teto rígido (35%) quando há erro de sintaxe.',
+      'Exige execução limpa (10%) e saída fiel (40% linhas + 15% colunas); aplica teto rígido (35%) quando há erro de sintaxe.',
     badgeClass: 'bg-rose-500/15 text-rose-400 border-rose-500/35',
   },
 };
@@ -821,9 +878,34 @@ function roundPoints(val: number): number {
   return Math.round(val * 10) / 10;
 }
 
+function formatDeductionTag(deductedPoints: number): string {
+  if (deductedPoints <= 0) return '';
+  const rounded = roundPoints(deductedPoints);
+  if (rounded <= 0) return '';
+  return ` (-${rounded.toFixed(1).replace('.', ',')} ${rounded === 1 ? 'pt' : 'pts'})`;
+}
+
+function formatBreakdownLineFromCriterion(c: AutoGradeCriterionItem): string {
+  const prefix =
+    c.status === 'ok'
+      ? '✓'
+      : c.status === 'partial'
+      ? '⚠'
+      : c.status === 'bonus'
+      ? '+'
+      : '✗';
+  if (c.status === 'bonus' && c.earnedPoints > 0) {
+    return `${prefix} ${c.label} (+${c.earnedPoints.toFixed(1).replace('.', ',')} ${
+      c.earnedPoints === 1 ? 'pt' : 'pts'
+    })`;
+  }
+  return `${prefix} ${c.label}${formatDeductionTag(c.deductedPoints)}`;
+}
+
 /**
  * Avalia proporcionalmente uma questão individual comparando a resposta do aluno com o gabarito
- * conforme o nível de exigência escolhido: Leve, Normal ou Rigoroso.
+ * conforme o nível de exigência escolhido: Leve, Normal ou Rigoroso, registrando também
+ * os descontos individuais exatos de cada erro.
  */
 function evaluateQuestionProportional(
   label: string,
@@ -833,22 +915,32 @@ function evaluateQuestionProportional(
   matchNote?: string,
   strictness: AutoGradeStrictness = 'normal'
 ): AutoGradeQueryDetail {
+  const roundedMax = roundPoints(maxPoints);
   const expectedSummary = exp.error
     ? `Erro no gabarito: ${exp.error}`
     : `${exp.rows.length} linha(s), ${exp.columns.length} coluna(s)`;
 
   if (!act) {
+    const item: AutoGradeCriterionItem = {
+      key: 'unanswered',
+      label: 'Questão não respondida pelo aluno',
+      status: 'error',
+      maxPoints: roundedMax,
+      earnedPoints: 0,
+      deductedPoints: roundedMax,
+    };
     return {
       label,
       passed: false,
       status: 'wrong',
-      maxPoints: roundPoints(maxPoints),
+      maxPoints: roundedMax,
       earnedPoints: 0,
       studentSqlClean: '',
       expectedSqlClean: exp.statement,
       expectedSummary,
       actualSummary: 'Não respondido pelo aluno',
-      breakdown: ['✗ Questão não respondida pelo aluno'],
+      criterionItems: [item],
+      breakdown: [formatBreakdownLineFromCriterion(item)],
     };
   }
 
@@ -859,17 +951,26 @@ function evaluateQuestionProportional(
 
   // Caso 100% equivalente no resultado da execução
   if (!exp.error && !act.error && areResultSetsEquivalent(exp.rows, act.rows)) {
+    const exactItem: AutoGradeCriterionItem = {
+      key: 'exact',
+      label: 'Resultado exato compatível com o gabarito (100% da questão)',
+      status: 'ok',
+      maxPoints: roundedMax,
+      earnedPoints: roundedMax,
+      deductedPoints: 0,
+    };
     return {
       label,
       passed: true,
       status: 'correct',
-      maxPoints: roundPoints(maxPoints),
-      earnedPoints: roundPoints(maxPoints),
+      maxPoints: roundedMax,
+      earnedPoints: roundedMax,
       studentSqlClean: act.statement,
       expectedSqlClean: exp.statement,
       expectedSummary,
       actualSummary,
-      breakdown: ['✓ Resultado exato compatível com o gabarito (100% da questão)'],
+      criterionItems: [exactItem],
+      breakdown: [formatBreakdownLineFromCriterion(exactItem)],
     };
   }
 
@@ -896,26 +997,45 @@ function evaluateQuestionProportional(
       !requiresOrderBy || (extraColProj.exactOrderMatch && actFeat.clauses.has('ORDER BY'));
 
     if (orderRequirementMet) {
-      const earnedPoints = roundPoints(Math.max(0, maxPoints - 0.5));
+      const penalty = AUTO_GRADE_WEIGHTS_BY_STRICTNESS.lenient.extraColumnsFixedPenalty ?? 0.5;
+      const earnedPoints = roundPoints(Math.max(0, maxPoints - penalty));
+      const actualPenalty = roundPoints(Math.max(0, roundedMax - earnedPoints));
       const previewExtraNames = extraColProj.extraColumnNames.slice(0, 3).join(', ');
       const extraColsSuffix = previewExtraNames
         ? ` (${previewExtraNames}${extraColProj.extraColumnNames.length > 3 ? ', ...' : ''})`
         : '';
 
+      const criterionItems: AutoGradeCriterionItem[] = [
+        {
+          key: 'logic_ok',
+          label: 'Resultado e lógica compatíveis com o enunciado',
+          status: 'ok',
+          maxPoints: earnedPoints,
+          earnedPoints,
+          deductedPoints: 0,
+        },
+        {
+          key: 'extra_columns_fixed',
+          label: `Critério Leve: exibiu ${extraColProj.extraColumnCount} coluna(s) a mais${extraColsSuffix}`,
+          status: 'partial',
+          maxPoints: actualPenalty,
+          earnedPoints: 0,
+          deductedPoints: actualPenalty,
+        },
+      ];
+
       return {
         label,
         passed: false,
         status: earnedPoints > 0 ? 'partial' : 'wrong',
-        maxPoints: roundPoints(maxPoints),
+        maxPoints: roundedMax,
         earnedPoints,
         studentSqlClean: act.statement,
         expectedSqlClean: exp.statement,
         expectedSummary,
         actualSummary,
-        breakdown: [
-          '✓ Resultado e lógica compatíveis com o enunciado',
-          `⚠ Critério Leve: exibiu ${extraColProj.extraColumnCount} coluna(s) a mais${extraColsSuffix} (-0,5 pt fixo na questão)`,
-        ],
+        criterionItems,
+        breakdown: criterionItems.map(formatBreakdownLineFromCriterion),
       };
     }
   }
@@ -927,168 +1047,383 @@ function evaluateQuestionProportional(
       inferColumnMappingForPartialOverlap(exp.rows, act.rows, exp.columns, act.columns)
     : null;
 
-  const breakdown: string[] = [];
-  let ratio = 0;
+  const weights = AUTO_GRADE_WEIGHTS_BY_STRICTNESS[strictness] || AUTO_GRADE_WEIGHTS_BY_STRICTNESS.normal;
+  const rawCriteria: Array<{
+    key: string;
+    label: string;
+    status: AutoGradeCriterionItem['status'];
+    rawMax: number;
+    rawEarned: number;
+  }> = [];
 
-  const weights =
-    strictness === 'strict'
-      ? { verb: 0.05, noError: 0.1, structure: 0.3, structureFallback: 0.1, cols: 0.15, rows: 0.4, maxPartial: 0.85 }
-      : strictness === 'lenient'
-      ? { verb: 0.2, noError: 0.1, structure: 0.55, structureFallback: 0.3, cols: 0.05, rows: 0.1, maxPartial: 0.95 }
-      : { verb: 0.15, noError: 0.15, structure: 0.4, structureFallback: 0.2, cols: 0.1, rows: 0.2, maxPartial: 0.95 };
+  // Normaliza pesos de saída caso o gabarito possua erro (exp.error)
+  const canEvalResultSet = !exp.error;
+  const resultWeightPool = weights.cols + weights.rows;
+  const weightScale = canEvalResultSet || resultWeightPool >= 1 ? 1 : 1 / (1 - resultWeightPool);
 
   // 1. Verbo SQL principal
+  const verbMax = weights.verb * weightScale * maxPoints;
   const sameVerb = Boolean(expFeat.verb && expFeat.verb === actFeat.verb);
-  if (sameVerb) {
-    ratio += weights.verb;
-    breakdown.push(`✓ Comando ${actFeat.verb} correto`);
-  } else {
-    breakdown.push(`✗ Comando esperado: ${expFeat.verb || 'SQL'} (aluno usou ${actFeat.verb || 'desconhecido'})`);
-  }
+  rawCriteria.push({
+    key: 'verb',
+    label: sameVerb
+      ? `Comando ${actFeat.verb} correto`
+      : `Comando esperado: ${expFeat.verb || 'SQL'} (aluno usou ${actFeat.verb || 'desconhecido'})`,
+    status: sameVerb ? 'ok' : 'error',
+    rawMax: verbMax,
+    rawEarned: sameVerb ? verbMax : 0,
+  });
 
-  // 2. Execução sem erros de sintaxe
-  if (!act.error) {
-    ratio += weights.noError;
-    breakdown.push('✓ Executou sem erros de sintaxe');
-  } else {
-    breakdown.push(`✗ Erro de execução: ${act.error}`);
-  }
+  // 2. Estrutura SQL (calculada antes para avaliar elegibilidade de bônus parcial de sintaxe no Modo Leve)
+  const structureDefs: Array<{
+    key: string;
+    label: string;
+    status: AutoGradeCriterionItem['status'];
+    score: number;
+  }> = [];
 
-  // 3. Estrutura SQL (distribuída proporcionalmente entre os elementos presentes no gabarito)
-  const structureScores: number[] = [];
-
+  let tblSim = 1;
   if (expFeat.tables.size > 0) {
-    const tblSim = jaccardSimilarity(expFeat.tables, actFeat.tables);
-    structureScores.push(tblSim);
-    if (tblSim === 1) {
-      breakdown.push(`✓ Tabela(s) correta(s): ${Array.from(expFeat.tables).join(', ')}`);
-    } else if (tblSim > 0) {
-      breakdown.push(`⚠ Tabela(s) parcialmente corretas (${Math.round(tblSim * 100)}%)`);
-    } else {
-      breakdown.push(`✗ Tabela(s) esperada(s): ${Array.from(expFeat.tables).join(', ')}`);
-    }
+    tblSim = jaccardSimilarity(expFeat.tables, actFeat.tables);
+    structureDefs.push({
+      key: 'tables',
+      label:
+        tblSim === 1
+          ? `Tabela(s) correta(s): ${Array.from(expFeat.tables).join(', ')}`
+          : tblSim > 0
+          ? `Tabela(s) parcialmente corretas (${Math.round(tblSim * 100)}%)`
+          : `Tabela(s) esperada(s): ${Array.from(expFeat.tables).join(', ')}`,
+      status: tblSim === 1 ? 'ok' : tblSim > 0 ? 'partial' : 'error',
+      score: tblSim,
+    });
   }
 
   if (expFeat.selectItems.size > 0) {
     let colSim = jaccardSimilarity(expFeat.selectItems, actFeat.selectItems);
+    let colLabel = '';
+    let colStatus: AutoGradeCriterionItem['status'] = 'error';
     if (partialColMap && colSim < 0.85) {
       colSim = 0.85;
-      breakdown.push(
-        `⚠ Exibiu ${act.columns.length - exp.columns.length} coluna(s) a mais (colunas esperadas presentes)`
-      );
+      colLabel = `Exibiu ${act.columns.length - exp.columns.length} coluna(s) a mais (colunas esperadas presentes)`;
+      colStatus = 'partial';
     } else if (colSim >= 0.8) {
-      breakdown.push('✓ Colunas/expressões projetadas compatíveis');
+      colLabel = 'Colunas/expressões projetadas compatíveis';
+      colStatus = 'ok';
     } else if (colSim > 0) {
-      breakdown.push(`⚠ Colunas/expressões parcialmente compatíveis (${Math.round(colSim * 100)}%)`);
+      colLabel = `Colunas/expressões parcialmente compatíveis (${Math.round(colSim * 100)}%)`;
+      colStatus = 'partial';
     } else {
-      breakdown.push('✗ Colunas projetadas diferem do gabarito');
+      colLabel = 'Colunas projetadas diferem do gabarito';
+      colStatus = 'error';
     }
-    structureScores.push(colSim);
+    structureDefs.push({
+      key: 'select_items',
+      label: colLabel,
+      status: colStatus,
+      score: colSim,
+    });
   }
 
   if (expFeat.joinCount > 0) {
-    const joinScore = actFeat.joinCount > 0 ? Math.min(actFeat.joinCount, expFeat.joinCount) / expFeat.joinCount : 0;
-    structureScores.push(joinScore);
-    if (joinScore === 1) {
-      breakdown.push(`✓ Junção (JOIN) aplicada (${actFeat.joinCount})`);
-    } else if (joinScore > 0) {
-      breakdown.push(`⚠ Faltou parte dos JOINs (${actFeat.joinCount}/${expFeat.joinCount})`);
-    } else {
-      breakdown.push('✗ Faltou cláusula JOIN esperada');
-    }
+    const joinScore =
+      actFeat.joinCount > 0 ? Math.min(actFeat.joinCount, expFeat.joinCount) / expFeat.joinCount : 0;
+    structureDefs.push({
+      key: 'joins',
+      label:
+        joinScore === 1
+          ? `Junção (JOIN) aplicada (${actFeat.joinCount})`
+          : joinScore > 0
+          ? `Faltou parte dos JOINs (${actFeat.joinCount}/${expFeat.joinCount})`
+          : 'Faltou cláusula JOIN esperada',
+      status: joinScore === 1 ? 'ok' : joinScore > 0 ? 'partial' : 'error',
+      score: joinScore,
+    });
   }
 
   if (expFeat.aggregates.size > 0) {
     const aggSim = jaccardSimilarity(expFeat.aggregates, actFeat.aggregates);
-    structureScores.push(aggSim);
-    if (aggSim === 1) {
-      breakdown.push(`✓ Agregação/Modificador (${Array.from(expFeat.aggregates).join(', ')}) correto`);
-    } else if (aggSim > 0) {
-      breakdown.push('⚠ Agregações parcialmente corretas');
-    } else {
-      breakdown.push(`✗ Faltou função esperada (${Array.from(expFeat.aggregates).join(', ')})`);
-    }
+    structureDefs.push({
+      key: 'aggregates',
+      label:
+        aggSim === 1
+          ? `Agregação/Modificador (${Array.from(expFeat.aggregates).join(', ')}) correto`
+          : aggSim > 0
+          ? 'Agregações parcialmente corretas'
+          : `Faltou função esperada (${Array.from(expFeat.aggregates).join(', ')})`,
+      status: aggSim === 1 ? 'ok' : aggSim > 0 ? 'partial' : 'error',
+      score: aggSim,
+    });
   }
 
   expFeat.clauses.forEach((cl) => {
     const hasClause = actFeat.clauses.has(cl);
-    structureScores.push(hasClause ? 1 : 0);
-    if (hasClause) {
-      breakdown.push(`✓ Cláusula ${cl} presente`);
-    } else {
-      breakdown.push(`✗ Faltou cláusula ${cl}`);
-    }
+    structureDefs.push({
+      key: `clause_${cl.toLowerCase().replace(/\s+/g, '_')}`,
+      label: hasClause ? `Cláusula ${cl} presente` : `Faltou cláusula ${cl}`,
+      status: hasClause ? 'ok' : 'error',
+      score: hasClause ? 1 : 0,
+    });
   });
 
   const avgStructure =
-    structureScores.length > 0
-      ? structureScores.reduce((acc, s) => acc + s, 0) / structureScores.length
+    structureDefs.length > 0
+      ? structureDefs.reduce((acc, s) => acc + s.score, 0) / structureDefs.length
       : 0;
 
-  if (structureScores.length > 0) {
-    ratio += weights.structure * avgStructure;
-  } else if (sameVerb) {
-    ratio += weights.structureFallback;
+  // 2B. Execução sem erros de sintaxe (no Modo Leve, sintaxe inválida com lógica boa recebe pequeno crédito parcial,
+  // sem jamais empatar com execução limpa)
+  const syntaxMax = weights.noError * weightScale * maxPoints;
+  const syntaxPartialBonus =
+    act.error && strictness === 'lenient' && sameVerb && avgStructure >= 0.4
+      ? weights.syntaxErrorBonus * weightScale * maxPoints
+      : 0;
+  rawCriteria.push({
+    key: 'syntax',
+    label: !act.error
+      ? 'Executou sem erros de sintaxe'
+      : syntaxPartialBonus > 0
+      ? `Erro de sintaxe com crédito parcial pela lógica SQL (${act.error})`
+      : `Erro de execução: ${act.error}`,
+    status: !act.error ? 'ok' : syntaxPartialBonus > 0 ? 'partial' : 'error',
+    rawMax: syntaxMax,
+    rawEarned: !act.error ? syntaxMax : syntaxPartialBonus,
+  });
+
+  // Registra itens de estrutura SQL
+  const structurePoolMax = weights.structure * weightScale * maxPoints;
+  if (structureDefs.length > 0) {
+    const eachStructMax = structurePoolMax / structureDefs.length;
+    structureDefs.forEach((def) => {
+      rawCriteria.push({
+        key: def.key,
+        label: def.label,
+        status: def.status,
+        rawMax: eachStructMax,
+        rawEarned: eachStructMax * def.score,
+      });
+    });
+  } else {
+    const fallbackEarned = sameVerb ? weights.structureFallback * weightScale * maxPoints : 0;
+    rawCriteria.push({
+      key: 'structure_fallback',
+      label: sameVerb ? 'Estrutura SQL básica compatível' : 'Estrutura SQL incompatível',
+      status: fallbackEarned > 0 ? 'partial' : 'error',
+      rawMax: structurePoolMax,
+      rawEarned: fallbackEarned,
+    });
   }
 
-  // 4. Sobreposição de resultado (colunas + linhas coincidentes)
-  if (!exp.error && !act.error) {
-    const expCols = exp.columns.length;
-    const actCols = act.columns.length;
-    const colCountScore =
-      expCols === 0 && actCols === 0
-        ? 1
-        : 1 - Math.abs(expCols - actCols) / Math.max(expCols, actCols, 1);
-    ratio += weights.cols * Math.max(0, colCountScore);
+  // 3. Sobreposição de resultado (colunas + linhas coincidentes — sempre emite shapes explícitos!)
+  let matchedRowsCount = 0;
+  if (canEvalResultSet) {
+    const colsMax = weights.cols * maxPoints;
+    const rowsMax = weights.rows * maxPoints;
 
-    const rowsForOverlap = partialColMap
-      ? projectRowsByColumnIndices(act.rows, act.columns, partialColMap)
-      : act.rows;
-    const overlap = multisetRowOverlapRatio(exp.rows, rowsForOverlap);
-    ratio += weights.rows * overlap.ratio;
-    if (overlap.matchedCount > 0) {
-      breakdown.push(
-        `⚠ ${overlap.matchedCount} de ${overlap.expectedCount} linha(s) de saída coincidem com o gabarito`
-      );
+    if (!act.error) {
+      const expCols = exp.columns.length;
+      const actCols = act.columns.length;
+      const colCountScore =
+        expCols === 0 && actCols === 0
+          ? 1
+          : Math.max(0, 1 - Math.abs(expCols - actCols) / Math.max(expCols, actCols, 1));
+      rawCriteria.push({
+        key: 'col_count',
+        label:
+          expCols === actCols
+            ? `Quantidade de colunas correta (${actCols})`
+            : `Quantidade de colunas diferente (esperado ${expCols}, retornou ${actCols})`,
+        status: expCols === actCols ? 'ok' : colCountScore > 0 ? 'partial' : 'error',
+        rawMax: colsMax,
+        rawEarned: colsMax * colCountScore,
+      });
+
+      const rowsForOverlap = partialColMap
+        ? projectRowsByColumnIndices(act.rows, act.columns, partialColMap)
+        : act.rows;
+      const overlap = multisetRowOverlapRatio(exp.rows, rowsForOverlap);
+      matchedRowsCount = overlap.matchedCount;
+      const fullRowsMatch =
+        overlap.expectedCount > 0
+          ? overlap.matchedCount === overlap.expectedCount &&
+            exp.rows.length === rowsForOverlap.length
+          : rowsForOverlap.length === 0;
+
+      rawCriteria.push({
+        key: 'row_overlap',
+        label: fullRowsMatch
+          ? `Todas as ${overlap.expectedCount} linha(s) coincidem com o gabarito`
+          : overlap.matchedCount > 0
+          ? `${overlap.matchedCount} de ${overlap.expectedCount} linha(s) de saída coincidem com o gabarito`
+          : `0 de ${overlap.expectedCount} linha(s) de saída coincidem com o gabarito`,
+        status: fullRowsMatch ? 'ok' : overlap.matchedCount > 0 ? 'partial' : 'error',
+        rawMax: rowsMax,
+        rawEarned: rowsMax * overlap.ratio,
+      });
+    } else {
+      rawCriteria.push({
+        key: 'col_count',
+        label: 'Colunas de saída não avaliadas (erro de sintaxe/execução)',
+        status: 'error',
+        rawMax: colsMax,
+        rawEarned: 0,
+      });
+      rawCriteria.push({
+        key: 'row_overlap',
+        label: 'Saída / linhas não avaliadas (erro de sintaxe/execução)',
+        status: 'error',
+        rawMax: rowsMax,
+        rawEarned: 0,
+      });
     }
   }
 
-  // Ajustes específicos por nível de exigência
-  if (strictness === 'strict' && act.error) {
-    if (ratio > 0.35) {
-      ratio = 0.35;
-    }
-    breakdown.push('⚠ Critério Rigoroso: teto de 35% devido a erro de sintaxe/execução');
-  } else if (strictness === 'lenient') {
-    if (act.error && sameVerb && avgStructure >= 0.4) {
-      ratio += 0.1;
-      breakdown.push('✓ Critério Leve: crédito adicional pela lógica SQL estruturada');
-    }
-    if ((sameVerb || avgStructure > 0) && ratio < 0.15) {
-      ratio = 0.15;
-    }
+  // Soma bruta dos critérios antes das travas
+  const rawEarnedTotal = rawCriteria.reduce((acc, c) => acc + c.rawEarned, 0);
+  let ratio = maxPoints > 0 ? rawEarnedTotal / maxPoints : 0;
+  let capNote: string | null = null;
+  let floorBonusPts = 0;
+
+  // Trava 1: Teto de erro de sintaxe por nível (Rigoroso = 35%, Leve = 65%)
+  if (act.error && weights.syntaxErrorCap !== null && ratio > weights.syntaxErrorCap) {
+    ratio = weights.syntaxErrorCap;
+    const capPct = Math.round(weights.syntaxErrorCap * 100);
+    capNote = `Critério ${AUTO_GRADE_STRICTNESS_META[strictness].label}: teto de ${capPct}% devido a erro de sintaxe/execução`;
+  }
+
+  // Trava 2: Tabela esperada ausente E 0 linhas coincidentes -> teto de 15% (evita 3,5 pts em SELECT 1)
+  if (
+    expFeat.tables.size > 0 &&
+    tblSim === 0 &&
+    (Boolean(act.error) || matchedRowsCount === 0) &&
+    ratio > weights.wrongTableZeroRowsCap
+  ) {
+    ratio = weights.wrongTableZeroRowsCap;
+    capNote = `Teto de ${Math.round(weights.wrongTableZeroRowsCap * 100)}%: tabela incorreta e 0 linhas coincidentes`;
+  }
+
+  // Piso mínimo de tentativa no Modo Leve apenas quando não houve erro de tabela + 0 linhas
+  const hitWrongTableCap =
+    expFeat.tables.size > 0 && tblSim === 0 && (Boolean(act.error) || matchedRowsCount === 0);
+  if (
+    strictness === 'lenient' &&
+    !hitWrongTableCap &&
+    (sameVerb || avgStructure > 0) &&
+    ratio < 0.15
+  ) {
+    floorBonusPts = roundPoints((0.15 - ratio) * maxPoints);
+    ratio = 0.15;
   }
 
   const clampedRatio = Math.min(weights.maxPartial, Math.max(0, ratio));
   let earnedPoints = roundPoints(maxPoints * clampedRatio);
+
   // Se houve colunas extras combinadas com outro erro no Modo Leve, nunca ultrapassa o teto de caso puro (maxPoints - 0,5)
   if (hasExtraColumns && maxPoints >= 1) {
     const combinedCap = roundPoints(Math.max(0, maxPoints - 0.6));
     if (earnedPoints > combinedCap) {
       earnedPoints = combinedCap;
+      if (!capNote) {
+        capNote = 'Ajuste de teto por combinação de colunas extras e outro erro';
+      }
     }
   }
+
+  // Constrói criterionItems arredondados e reconcilia exatamente com (roundedMax - earnedPoints)
+  const criterionItems: AutoGradeCriterionItem[] = rawCriteria.map((rc) => {
+    const itemMax = roundPoints(rc.rawMax);
+    const itemEarned = Math.min(itemMax, roundPoints(rc.rawEarned));
+    const itemDeducted = roundPoints(Math.max(0, itemMax - itemEarned));
+    return {
+      key: rc.key,
+      label: rc.label,
+      status: rc.status,
+      maxPoints: itemMax,
+      earnedPoints: itemEarned,
+      deductedPoints: itemDeducted,
+    };
+  });
+
+  // Garante que a soma dos maxPoints individuais fecha com roundedMax sem punir itens 'ok'
+  const sumMax = roundPoints(criterionItems.reduce((acc, it) => acc + it.maxPoints, 0));
+  const maxDrift = roundPoints(roundedMax - sumMax);
+  if (Math.abs(maxDrift) >= 0.05 && criterionItems.length > 0) {
+    const largestMaxItem = criterionItems.reduce((best, cur) =>
+      cur.maxPoints >= best.maxPoints ? cur : best
+    );
+    largestMaxItem.maxPoints = roundPoints(Math.max(0, largestMaxItem.maxPoints + maxDrift));
+    if (largestMaxItem.status === 'ok') {
+      largestMaxItem.earnedPoints = largestMaxItem.maxPoints;
+      largestMaxItem.deductedPoints = 0;
+    } else {
+      largestMaxItem.deductedPoints = roundPoints(
+        Math.max(0, largestMaxItem.maxPoints - largestMaxItem.earnedPoints)
+      );
+    }
+  }
+
+  if (floorBonusPts >= 0.1) {
+    criterionItems.push({
+      key: 'lenient_floor',
+      label: 'Critério Leve: garantia mínima para tentativa SQL',
+      status: 'bonus',
+      maxPoints: 0,
+      earnedPoints: floorBonusPts,
+      deductedPoints: 0,
+    });
+  }
+
+  const targetTotalDeduction = roundPoints(Math.max(0, roundedMax - earnedPoints));
+  const currentTotalDeduction = roundPoints(
+    criterionItems.reduce((acc, it) => acc + it.deductedPoints, 0)
+  );
+  const netDelta = roundPoints(targetTotalDeduction - currentTotalDeduction);
+
+  if (netDelta >= 0.2 && capNote) {
+    criterionItems.push({
+      key: 'rule_cap',
+      label: capNote,
+      status: 'error',
+      maxPoints: 0,
+      earnedPoints: 0,
+      deductedPoints: netDelta,
+    });
+  } else if (netDelta <= -0.2 && floorBonusPts < 0.1) {
+    criterionItems.push({
+      key: 'lenient_floor',
+      label: 'Critério Leve: ajuste de garantia mínima',
+      status: 'bonus',
+      maxPoints: 0,
+      earnedPoints: roundPoints(-netDelta),
+      deductedPoints: 0,
+    });
+  } else if (Math.abs(netDelta) >= 0.05) {
+    // Reconcilia pequeno resíduo de arredondamento exclusivamente em itens com erro/parcial (nunca em 'ok')
+    const targetAdjustItem =
+      criterionItems
+        .filter((it) => it.status !== 'ok' && it.deductedPoints > 0)
+        .sort((a, b) => b.deductedPoints - a.deductedPoints)[0] ||
+      criterionItems.find((it) => it.status !== 'ok') ||
+      criterionItems[0];
+    if (targetAdjustItem) {
+      targetAdjustItem.deductedPoints = roundPoints(
+        Math.max(0, targetAdjustItem.deductedPoints + netDelta)
+      );
+    }
+  }
+
+  const breakdown = criterionItems.map(formatBreakdownLineFromCriterion);
 
   return {
     label,
     passed: false,
     status: earnedPoints > 0 ? 'partial' : 'wrong',
-    maxPoints: roundPoints(maxPoints),
+    maxPoints: roundedMax,
     earnedPoints,
     studentSqlClean: act.statement,
     expectedSqlClean: exp.statement,
     expectedSummary,
     actualSummary,
+    criterionItems,
     breakdown,
     ...(act.error ? { error: act.error } : {}),
   };
@@ -1635,9 +1970,8 @@ export function autoGradeStudentSubmission(params: AutoGradeStudentParams): Auto
   const questionWeight = 100 / totalQuestions;
   const extractedPrompts = extractExamQuestionPrompts({
     totalQuestions,
-    answerKeySql: params.examTemplateSql
-      ? `${params.answerKeySql || ''}\n${params.examTemplateSql}`
-      : params.answerKeySql,
+    examTemplateSql: params.examTemplateSql,
+    answerKeySql: params.answerKeySql,
     studentSql: rawStud,
   });
 

@@ -89,6 +89,7 @@ import { ExamGradingModal } from './ExamGradingModal';
 import { SubmissionOriginalViewerModal } from './SubmissionOriginalViewerModal';
 import { ExamResultsAnalyticsModal } from './ExamResultsAnalyticsModal';
 import { ExamPlagiarismModal } from './ExamPlagiarismModal';
+import { GradingCriteriaModal } from './GradingCriteriaModal';
 import { ExamLiveProgressPanel } from './ExamLiveProgressPanel';
 import { countExpectedExamQuestions } from '../utils/examProgress';
 import {
@@ -270,6 +271,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   const [preserveManualCutsInBatch, setPreserveManualCutsInBatch] = useState<boolean>(true);
   const [examLogs, setExamLogs] = useState<ExamAuditLogItem[]>([]);
   const [isExamLogsModalOpen, setIsExamLogsModalOpen] = useState(false);
+  const [isCriteriaModalOpen, setIsCriteriaModalOpen] = useState(false);
   const [analyticsSessionId, setAnalyticsSessionId] = useState<string | null>(() => {
     const t = loadPersistedNavigationState().teacher;
     return t?.openModal === 'analytics' && t.selectedExamSessionId ? t.selectedExamSessionId : null;
@@ -4091,6 +4093,16 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                               <span>Resultados &amp; PDF</span>
                             </button>
 
+                            <button
+                              type="button"
+                              onClick={() => setIsCriteriaModalOpen(true)}
+                              title="Consultar pesos, critérios e pedágios de pontuação (Leve, Normal e Rigoroso)"
+                              className="px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-600 text-sky-300 hover:text-white border border-sky-500/35 text-[11px] font-bold cursor-pointer flex items-center gap-1.5 transition-colors"
+                            >
+                              <span className="material-symbols-outlined text-[14px]">rule</span>
+                              <span>Critérios &amp; Pedágios</span>
+                            </button>
+
                             {activeSelectedExamProcess.studentGroups.length >= 2 && (
                               <button
                                 type="button"
@@ -6799,6 +6811,14 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         />
       )}
 
+      {/* MODAL DE CRITÉRIOS E PEDÁGIOS DE PONTUAÇÃO */}
+      {isCriteriaModalOpen && (
+        <GradingCriteriaModal
+          initialStrictness={batchGradeStrictness}
+          onClose={() => setIsCriteriaModalOpen(false)}
+        />
+      )}
+
       {/* MODAL DE CONFIRMAÇÃO: CORRIGIR TODAS / RECORRIGIR EM LOTE */}
       {batchGradeSessionId && (() => {
         const proc = mergedExamProcesses.find((p) => p.id === batchGradeSessionId);
@@ -6843,9 +6863,19 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
 
               {/* 1. Nível de Auto-Correção */}
               <div className="space-y-2">
-                <label className="block text-xs font-bold text-[var(--text-primary)]">
-                  1. Nível de Rigor da Auto-Correção:
-                </label>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="block text-xs font-bold text-[var(--text-primary)]">
+                    1. Nível de Rigor da Auto-Correção:
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setIsCriteriaModalOpen(true)}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-300 hover:underline cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[14px]">rule</span>
+                    <span>Ver tabela de critérios e pedágios</span>
+                  </button>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {(['lenient', 'normal', 'strict'] as AutoGradeStrictness[]).map((level) => {
                     const meta = AUTO_GRADE_STRICTNESS_META[level];

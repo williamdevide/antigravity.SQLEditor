@@ -321,6 +321,15 @@ export interface AutoGradeQuestionCut {
   source: QuestionCutSource;
 }
 
+export interface AutoGradeCriterionItem {
+  key: string;
+  label: string;
+  status: 'ok' | 'partial' | 'error' | 'bonus';
+  maxPoints: number;
+  earnedPoints: number;
+  deductedPoints: number;
+}
+
 export interface AutoGradeQueryDetail {
   label: string;
   promptText?: string;
@@ -334,6 +343,7 @@ export interface AutoGradeQueryDetail {
   expectedSummary: string;
   actualSummary: string;
   breakdown?: string[];
+  criterionItems?: AutoGradeCriterionItem[];
   error?: string;
   sourceStartLine?: number | null;
   sourceEndLine?: number | null;

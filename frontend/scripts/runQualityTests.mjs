@@ -2401,6 +2401,162 @@ await runTest('20.5 Modo Leve desconta exatamente 0,5 pt quando aluno exibe colu
   assert.ok(strictExtra.items[0].earnedPoints < 49.5);
 });
 
+// ---------------------------------------------------------------------------
+// 21. Enunciados sem duplicação, Recalibração do Modo Leve, Pedágios e UI
+// ---------------------------------------------------------------------------
+await runTest('21.1 deduplicatePromptText e autoGrader eliminam enunciados duplicados 2x (prova + gabarito + salvos)', () => {
+  assert.equal(
+    examPromptExtractor.deduplicatePromptText('Liste os clientes ativos.\nListe os clientes ativos.'),
+    'Liste os clientes ativos.'
+  );
+  assert.equal(
+    examPromptExtractor.deduplicatePromptText('Linha A\nLinha B\nLinha A\nLinha B'),
+    'Linha A\nLinha B'
+  );
+
+  const setupSql = 'CREATE TABLE clientes (id INT, nome VARCHAR(50), ativo INT); INSERT INTO clientes VALUES (1, "Ana", 1);';
+  const examTemplate = '-- 1. Liste o nome dos clientes ativos.\nSELECT ____;';
+  const answerKey = '-- 1. Liste o nome dos clientes ativos.\nSELECT nome FROM clientes WHERE ativo = 1;';
+  const res = autoGrader.autoGradeStudentSubmission({
+    studentSql: '-- 1. Liste o nome dos clientes ativos.\nSELECT nome FROM clientes WHERE ativo = 1;',
+    answerKeySql: answerKey,
+    examTemplateSql: examTemplate,
+    setupDatabaseScripts: [setupSql],
+    strictness: 'lenient',
+  });
+  assert.equal(res.items[0].promptText, 'Liste o nome dos clientes ativos.');
+
+  const resolvedFromLegacySaved = examPromptExtractor.extractExamQuestionPrompts({
+    totalQuestions: 1,
+    savedPrompts: ['Liste os nomes.\nListe os nomes.'],
+    examTemplateSql: examTemplate,
+  });
+  assert.equal(resolvedFromLegacySaved[0], 'Liste os nomes.');
+});
+
+await runTest('21.2 Modo Leve recalibrado evita empate de erro de sintaxe, limita SELECT 1 (<=15%) e preserva -0,5 pt', () => {
+  const setupSql = [
+    'CREATE TABLE produtos (id INT, nome VARCHAR(60), preco INT); INSERT INTO produtos VALUES (1, "Mouse", 50), (2, "Teclado", 150);',
+  ];
+  const answerKeySql = 'SELECT nome, preco FROM produtos WHERE preco > 100;';
+
+  // 1) Erro de sintaxe nunca empata nem supera execução limpa com a mesma estrutura (apenas WHERE errado)
+  const syntaxBroken = autoGrader.autoGradeStudentSubmission({
+    studentSql: 'SELECT nome, preco FROM produtos WHER preco > 100;',
+    answerKeySql,
+    setupDatabaseScripts: setupSql,
+    strictness: 'lenient',
+  });
+  const cleanWrongWhere = autoGrader.autoGradeStudentSubmission({
+    studentSql: 'SELECT nome, preco FROM produtos WHERE preco < 10;',
+    answerKeySql,
+    setupDatabaseScripts: setupSql,
+    strictness: 'lenient',
+  });
+  assert.ok(
+    syntaxBroken.score <= 65 && syntaxBroken.score < cleanWrongWhere.score,
+    `Erro de sintaxe (${syntaxBroken.score}) deve ficar <= 65 e abaixo da execução limpa (${cleanWrongWhere.score})`
+  );
+
+  // 2) Consulta trivial / tabela errada com 0 linhas (SELECT 1;) respeita teto <= 15%
+  const selectOne = autoGrader.autoGradeStudentSubmission({
+    studentSql: 'SELECT 1;',
+    answerKeySql,
+    setupDatabaseScripts: setupSql,
+    strictness: 'lenient',
+  });
+  assert.ok(selectOne.score <= 15, `SELECT 1 deveria ficar <= 15 (recebido ${selectOne.score})`);
+
+  // 3) WHERE retornando 0 linhas em vez de 90 perde pelo menos 25% nas linhas
+  assert.ok(
+    cleanWrongWhere.score <= 80,
+    `WHERE com 0 linhas certas deveria ficar <= 80 (recebido ${cleanWrongWhere.score})`
+  );
+});
+
+await runTest('21.3 criterionItems sempre emite linhas/colunas e reconcilia maxPoints - soma(descontos) === earnedPoints', () => {
+  const setupSql = [
+    'CREATE TABLE vendas (id INT, vendedor VARCHAR(40), valor INT); INSERT INTO vendas VALUES (1, "Ana", 200), (2, "Bia", 80);',
+  ];
+  const answerKeySql = `
+    -- 1. Vendedores com venda > 100
+    SELECT vendedor, valor FROM vendas WHERE valor > 100;
+    -- 2. Soma geral
+    SELECT SUM(valor) FROM vendas;
+  `;
+  const studentSql = `
+    -- 1. Vendedores (com WHERE errado -> 0 linhas)
+    SELECT vendedor, valor FROM vendas WHERE valor < 10;
+    -- 2. Sintaxe quebrada
+    SELECT SUM(valor) FRM vendas;
+  `;
+
+  for (const strictness of ['lenient', 'normal', 'strict']) {
+    const res = autoGrader.autoGradeStudentSubmission({
+      studentSql,
+      answerKeySql,
+      setupDatabaseScripts: setupSql,
+      strictness,
+    });
+
+    for (const item of res.items) {
+      const cList = item.criterionItems || [];
+      assert.ok(cList.length >= 4, `Esperados >= 4 critérios estruturados em ${strictness}`);
+      assert.ok(
+        cList.some((c) => c.key === 'row_overlap'),
+        `Esperado shape explícito row_overlap mesmo com 0 linhas ou erro (${strictness})`
+      );
+      assert.ok(
+        cList.some((c) => c.key === 'col_count'),
+        `Esperado shape explícito col_count (${strictness})`
+      );
+      assert.ok(
+        cList.every((c) => c.status !== 'ok' || c.deductedPoints === 0),
+        `Critério marcado como ✓ (ok) não deve ter desconto > 0 (${strictness})`
+      );
+      const totalDeducted = cList.reduce((acc, c) => acc + (c.deductedPoints || 0), 0);
+      const reconciled = Math.round(((item.maxPoints || 0) - totalDeducted) * 10) / 10;
+      assert.equal(
+        reconciled,
+        item.earnedPoints,
+        `Reconciliação divergente em ${strictness}: max(${item.maxPoints}) - desc(${totalDeducted}) = ${reconciled} !== earned(${item.earnedPoints})`
+      );
+    }
+  }
+});
+
+await runTest('21.4 ExamGradingModal exibe enunciado, GradingCriteriaModal integra-se nas telas e index.css separa contraste', () => {
+  const gradingSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/ExamGradingModal.tsx'),
+    'utf8'
+  );
+  const reviewSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/StudentExamReviewModal.tsx'),
+    'utf8'
+  );
+  const teacherSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'),
+    'utf8'
+  );
+  const criteriaSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/GradingCriteriaModal.tsx'),
+    'utf8'
+  );
+  const badgesSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/QuestionCriteriaBadges.tsx'),
+    'utf8'
+  );
+  const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/index.css'), 'utf8');
+
+  assert.ok(gradingSrc.includes('extractExamQuestionPrompts') && gradingSrc.includes('Enunciado da Questão'));
+  assert.ok(gradingSrc.includes('GradingCriteriaModal') && gradingSrc.includes('QuestionCriteriaBadges'));
+  assert.ok(reviewSrc.includes('GradingCriteriaModal') && reviewSrc.includes('QuestionCriteriaBadges'));
+  assert.ok(teacherSrc.includes('GradingCriteriaModal') && teacherSrc.includes('Critérios &amp; Pedágios'));
+  assert.ok(criteriaSrc.includes('AUTO_GRADE_WEIGHTS_BY_STRICTNESS') && criteriaSrc.includes('Pedágio se errar 100%'));
+  assert.ok(badgesSrc.includes('c.deductedPoints') && badgesSrc.includes('Desconto total na questão'));
+  assert.ok(cssSrc.includes('[class*="bg-amber-950"]') && cssSrc.includes('#FDE68A'));
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

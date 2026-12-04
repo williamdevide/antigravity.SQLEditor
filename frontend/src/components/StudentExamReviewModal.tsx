@@ -1,7 +1,9 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { AUTO_GRADE_STRICTNESS_META } from '../services/autoGraderService';
 import { getGradeBadgeClasses } from '../utils/examAnalytics';
 import { extractExamQuestionPrompts } from '../utils/examPromptExtractor';
+import { GradingCriteriaModal } from './GradingCriteriaModal';
+import { QuestionCriteriaBadges } from './QuestionCriteriaBadges';
 import type { SavedScriptItem } from '../types';
 
 interface StudentExamReviewModalProps {
@@ -21,6 +23,7 @@ export const StudentExamReviewModal: React.FC<StudentExamReviewModalProps> = ({
 }) => {
   const autoDetails = submission.autoGradeDetails || null;
   const isPublished = Boolean(submission.gradePublished);
+  const [isCriteriaModalOpen, setIsCriteriaModalOpen] = useState(false);
   const numericGrade =
     typeof submission.grade === 'number' && Number.isFinite(submission.grade)
       ? submission.grade
@@ -64,7 +67,18 @@ export const StudentExamReviewModal: React.FC<StudentExamReviewModalProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            {isPublished && (
+              <button
+                type="button"
+                onClick={() => setIsCriteriaModalOpen(true)}
+                title="Consultar pesos e quanto cada erro desconta na auto-correção"
+                className="px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[15px]">rule</span>
+                <span>Critérios &amp; Pedágios</span>
+              </button>
+            )}
             {isPublished ? (
               <div
                 className={`px-3.5 py-1.5 rounded-2xl border font-black text-sm inline-flex items-center gap-1.5 whitespace-nowrap ${getGradeBadgeClasses(
@@ -271,25 +285,8 @@ export const StudentExamReviewModal: React.FC<StudentExamReviewModalProps> = ({
                             </span>
                           </div>
 
-                          {/* Flags de critérios alcançados, parciais e não alcançados */}
-                          {item.breakdown && item.breakdown.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5">
-                              {item.breakdown.map((b, bIdx) => (
-                                <span
-                                  key={bIdx}
-                                  className={`px-2 py-0.5 rounded-lg text-[10.5px] border ${
-                                    b.startsWith('✓')
-                                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                                      : b.startsWith('⚠')
-                                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
-                                      : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                                  }`}
-                                >
-                                  {b}
-                                </span>
-                              ))}
-                            </div>
-                          )}
+                          {/* Shapes de critérios com descontos individuais por erro */}
+                          <QuestionCriteriaBadges item={item} maxPts={maxPts} currentPts={currentPts} />
                         </div>
                       );
                     })}
@@ -326,6 +323,16 @@ export const StudentExamReviewModal: React.FC<StudentExamReviewModalProps> = ({
           </button>
         </div>
       </div>
+
+      {isCriteriaModalOpen && (
+        <GradingCriteriaModal
+          initialStrictness={autoDetails?.strictness || 'normal'}
+          questionWeight={
+            autoDetails?.totalQueries ? 100 / Math.max(1, autoDetails.totalQueries) : 10
+          }
+          onClose={() => setIsCriteriaModalOpen(false)}
+        />
+      )}
     </div>
   );
 };
