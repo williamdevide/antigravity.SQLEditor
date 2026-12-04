@@ -947,13 +947,13 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                               {studentSortMode === 'ranking' && (
                                 <span
                                   className={`inline-flex items-center justify-center min-w-[26px] px-1 py-0.5 rounded text-[10px] font-black shrink-0 ${
-                                    row.delivered && row.graded && idx === 0
-                                      ? 'bg-amber-400/20 text-amber-300 border border-amber-400/40'
-                                      : row.delivered && row.graded && idx === 1
-                                      ? 'bg-slate-400/20 text-slate-200 border border-slate-400/40'
-                                      : row.delivered && row.graded && idx === 2
-                                      ? 'bg-orange-500/20 text-orange-300 border border-orange-500/40'
-                                      : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-color)]'
+                                  row.delivered && row.graded && idx === 0
+                                    ? 'bg-amber-400/20 text-amber-300 border border-amber-400/50'
+                                    : row.delivered && row.graded && idx === 1
+                                    ? 'ranking-silver-badge bg-slate-500/20 text-slate-100 border border-slate-400/60'
+                                    : row.delivered && row.graded && idx === 2
+                                    ? 'bg-orange-500/20 text-orange-300 border border-orange-500/50'
+                                    : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-color)]'
                                   }`}
                                 >
                                   #{idx + 1}

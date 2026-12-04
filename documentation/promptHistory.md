@@ -4904,3 +4904,25 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Adicionado cabeçalho de escala em dois níveis alinhado pixel a pixel com as barras e overlay contínuo com as 4 linhas verticais pontilhadas.
 2. **Testes & Build (`frontend/scripts/runQualityTests.mjs`):**
    - Adicionado teste `18.4` validando as 4 linhas de referência, legenda e média dinâmica (`64/64` aprovados e `tsc -b && vite build` concluído sem erros).
+
+---
+
+### Prompt 76
+> `/agente-orquestrador /grill-me /goal realize as seguintes operações: - no ranking de alunos da avaliação a posição do 2º colocado não aparece conforme imagem em anexo - o verificar plágios não esta operacional ainda, vamos alterar nossas regras: na validação de arquivo completo, você analisa o arquivo todo, mas desconsidera na % de plágio os enunciados, contudo você terá a noção de que linha estava cada coisa e assim consegue traçar se o aluno recebeu o arquivo de outro. na opção somente contéudo, você analisa resposta a resposta se outra pessoa escreveu exatamente igual. quero inclusive ter a opção de comparar aluno x que eu estou acessando com determinado aluno y ou z que eu acredite que possa ter havido copia.`
+
+**Decisões `/grill-me` aprovadas:**
+- **Somente Conteúdo (Resposta a Resposta):** Ignorar apenas espaços extras, quebras de linha e `;` final (preservando maiúsculas/minúsculas em aliases/strings e nomes de campos), exibindo questões `Idênticas (100%)` e `Quase Idênticas (≥95%)`.
+- **Comparação Livre Aluno X × Y / Z:** Disponível tanto dentro do modal `Verificar Plágios` (seletores livres X e Y com troca rápida de múltiplos suspeitos Y/Z) quanto por atalho direto **Comparar Plágio** dentro das telas *Editar Correção* e *Ver Original* do aluno X.
+
+**Ações Executadas:**
+1. **Contraste do `#2` no Ranking (`index.css`, `ExamResultsAnalyticsModal.tsx`):**
+   - Adicionada classe `.ranking-silver-badge` e regras de alto contraste para `bg-slate-400/2`/`bg-slate-500/2` nos temas claro e bege do `.teacher-theme-scope`, garantindo visibilidade total do `#2` colocado.
+2. **Motor de Plágio Aprimorado (`examPlagiarismDetector.ts`):**
+   - **Origem / Arquivo Completo:** Desconsidera linhas de enunciado/modelo (`examTemplateSql` e comentários compartilhados pela turma) do cálculo da %, avaliando posição exata das linhas do aluno (`1-based`), deslocamentos de âncoras e espaçamentos em branco coincidentes.
+   - **Somente Conteúdo (Resposta a Resposta `Q1..QN`):** Compara questão por questão identificando respostas `Idênticas (100%)` e `Quase Idênticas (≥95%)` ignorando apenas espaços, quebras e `;` final.
+   - Adicionado `rankAllPeersForStudent` para comparação livre entre qualquer aluno X e todos os colegas Y/Z.
+3. **Interface & Atalhos (`ExamPlagiarismModal.tsx`, `ExamGradingModal.tsx`, `SubmissionOriginalViewerModal.tsx`, `TeacherPanelView.tsx`):**
+   - Atualizado `ExamPlagiarismModal` (`z-[100010]`) com seletores livres **Aluno X × Comparar com Y**, chips rápidos de suspeitos (`Y`, `Z`, ...), visão **Somente Conteúdo (Resposta a Resposta)** e visão **Rastreio de Arquivo (Linha a Linha)** com destaque visual de enunciado ignorado, mesma linha, código deslocado e linhas em branco coincidentes.
+   - Adicionado botão **Comparar Plágio** nos cabeçalhos de `ExamGradingModal` e `SubmissionOriginalViewerModal` já abrindo o comparador focado no aluno X.
+4. **Validação (`runQualityTests.mjs`, Vite Build & Sanity Check I1DEV-A/B):**
+   - Atualizado teste `18.2` e adicionado teste `18.5`: **65/65 aprovados**, build (`tsc -b && vite build`) sem erros e verificação em leitura pura confirmando `0` falsos positivos em I1DEV-A (`avgFull=15.3%`, `avgAns=25.5%`) e destaque preciso em I1DEV-B (`avgFull=23.5%`, `avgAns=48.1%`).

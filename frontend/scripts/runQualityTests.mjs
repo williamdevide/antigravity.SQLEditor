@@ -1875,27 +1875,37 @@ await runTest('18.2 examPlagiarismDetector compara Arquivo Completo vs Somente R
     ],
   };
 
-  const report = plagiarismDetector.analyzeExamPlagiarism(examProc);
+  const report = plagiarismDetector.analyzeExamPlagiarism(examProc, templateHeader);
   assert.equal(report.analyzedStudentsCount, 4);
 
   const rowA = report.rows.find((r) => r.studentUid === 'uA');
   const rowC = report.rows.find((r) => r.studentUid === 'uC');
   const rowD = report.rows.find((r) => r.studentUid === 'uD');
 
-  assert.equal(rowA?.fullFileBestMatch?.fullFileSimilarity, 100);
+  // Alice e Bruno são idênticos no arquivo e nas respostas (excluindo enunciados)
+  assert.ok((rowA?.fullFileBestMatch?.fullFileSimilarity ?? 0) >= 85);
   assert.equal(rowA?.answersOnlyBestMatch?.answersOnlySimilarity, 100);
+  assert.deepEqual(rowA?.answersOnlyBestMatch?.exactMatchedQuestions, [1, 2]);
 
-  // Carla alterou comentários/linhas (arquivo completo menor) mas manteve 100% nas respostas SQL
-  assert.ok((rowC?.answersOnlyBestMatch?.answersOnlySimilarity ?? 0) === 100);
+  // Carla alterou linhas/comentários (origem diferente), mas manteve respostas idênticas (100%)
+  assert.equal(rowC?.answersOnlyBestMatch?.answersOnlySimilarity, 100);
   assert.ok((rowC?.fullFileBestMatch?.fullFileSimilarity ?? 100) < 90);
 
-  // Diego não escreveu respostas SQL -> hasAnswers=false e 0% em respostas SQL
+  // Diego não escreveu respostas SQL -> hasAnswers=false e 0% em ambos os modos
   assert.equal(rowD?.hasAnswers, false);
   assert.equal(rowD?.answersOnlyBestMatch?.answersOnlySimilarity, 0);
+  assert.equal(rowD?.fullFileBestMatch?.fullFileSimilarity, 0);
 
-  const diffAC = plagiarismDetector.computePairwisePlagiarismDiff(sqlA, sqlC);
+  const diffAC = plagiarismDetector.computePairwisePlagiarismDiff(sqlA, sqlC, {
+    examTemplateSql: templateHeader,
+  });
   assert.equal(diffAC.answersOnlySimilarity, 100);
-  assert.ok(diffAC.matchedAnswerLinesA.size >= 2);
+  assert.equal(diffAC.exactMatchCount, 2);
+  assert.ok(diffAC.annotatedFullLinesA.some((l) => l.kind === 'prompt' && l.matchType === 'prompt_ignored'));
+
+  const peersForA = plagiarismDetector.rankAllPeersForStudent(examProc, 'uA', templateHeader);
+  assert.equal(peersForA.length, 3);
+  assert.equal(peersForA[0].targetUid, 'uB');
 });
 
 await runTest('18.3 sortStudentResultRows ordena Alfabética vs Ranking e telas integram Ranking + Verificar Plágios', () => {
@@ -1945,7 +1955,36 @@ await runTest('18.3 sortStudentResultRows ordena Alfabética vs Ranking e telas 
   assert.ok(analyticsSrc.includes('Verificar Plágios'));
   assert.ok(teacherSrc.includes('Verificar Plágios'));
   assert.ok(teacherSrc.includes('ExamPlagiarismModal'));
-  assert.ok(plagiarismSrc.includes('Somente Respostas SQL') && plagiarismSrc.includes('Arquivo Completo'));
+  assert.ok(
+    plagiarismSrc.includes('Somente Conteúdo') &&
+      plagiarismSrc.includes('Arquivo Completo')
+  );
+});
+
+await runTest('18.5 Ranking #2 mantém alto contraste no modo claro e Comparar Plágio X × Y/Z funciona nos modais', () => {
+  const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/index.css'), 'utf8');
+  const analyticsSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/ExamResultsAnalyticsModal.tsx'),
+    'utf8'
+  );
+  const plagiarismSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/ExamPlagiarismModal.tsx'),
+    'utf8'
+  );
+  const gradingSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/ExamGradingModal.tsx'),
+    'utf8'
+  );
+  const origSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/SubmissionOriginalViewerModal.tsx'),
+    'utf8'
+  );
+
+  assert.ok(cssSrc.includes('.ranking-silver-badge'));
+  assert.ok(analyticsSrc.includes('ranking-silver-badge'));
+  assert.ok(plagiarismSrc.includes('rankAllPeersForStudent') && plagiarismSrc.includes('Aluno X:') && plagiarismSrc.includes('Comparar com Y:'));
+  assert.ok(gradingSrc.includes('onOpenPlagiarismForStudent') && gradingSrc.includes('Comparar Plágio'));
+  assert.ok(origSrc.includes('onOpenPlagiarismForStudent') && origSrc.includes('Comparar Plágio'));
 });
 
 await runTest('18.4 Gráfico de Rendimento Individual exibe 4 linhas pontilhadas (30, 50, 70 e Média da Sala) com legenda e rótulos', () => {

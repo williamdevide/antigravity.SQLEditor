@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   Minus,
   Plus,
+  ShieldAlert,
 } from 'lucide-react';
 import type {
   AutoGradeDetails,
@@ -35,6 +36,7 @@ interface SubmissionOriginalViewerModalProps {
   classExams: SavedScriptItem[];
   classDatabaseScripts: SavedScriptItem[];
   onClose: () => void;
+  onOpenPlagiarismForStudent?: (studentUid: string) => void;
   onApplyCutsAndRegrade?: (params: {
     submission: SavedScriptItem;
     cuts: AutoGradeQuestionCut[];
@@ -72,6 +74,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
   classExams,
   classDatabaseScripts,
   onClose,
+  onOpenPlagiarismForStudent,
   onApplyCutsAndRegrade,
 }) => {
   const normalizedContent = useMemo(
@@ -379,6 +382,18 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onOpenPlagiarismForStudent && submission.authorUid && (
+              <button
+                type="button"
+                onClick={() => onOpenPlagiarismForStudent(submission.authorUid!)}
+                title="Comparar este aluno com outros colegas para verificar plágio"
+                className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-rose-500/35 bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white cursor-pointer flex items-center gap-1.5 transition"
+              >
+                <ShieldAlert size={13} />
+                <span>Comparar Plágio</span>
+              </button>
+            )}
+
             {/* Flag principal para exibir/ocultar e editar cortes */}
             <button
               type="button"

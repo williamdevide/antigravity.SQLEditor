@@ -250,6 +250,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   const [isExamLogsModalOpen, setIsExamLogsModalOpen] = useState(false);
   const [analyticsSessionId, setAnalyticsSessionId] = useState<string | null>(null);
   const [plagiarismSessionId, setPlagiarismSessionId] = useState<string | null>(null);
+  const [plagiarismInitialStudentUid, setPlagiarismInitialStudentUid] = useState<string | null>(null);
   const [batchGradeSessionId, setBatchGradeSessionId] = useState<string | null>(null);
   const [batchGradeExamId, setBatchGradeExamId] = useState<string>('');
   const [batchGradeAnswerKeySql, setBatchGradeAnswerKeySql] = useState<string>('');
@@ -3918,7 +3919,10 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                             {activeSelectedExamProcess.studentGroups.length >= 2 && (
                               <button
                                 type="button"
-                                onClick={() => setPlagiarismSessionId(activeSelectedExamProcess.id)}
+                                onClick={() => {
+                                  setPlagiarismInitialStudentUid(null);
+                                  setPlagiarismSessionId(activeSelectedExamProcess.id);
+                                }}
                                 title="Verificar similaridade/plágio entre as entregas dos alunos"
                                 className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/35 text-[11px] font-bold cursor-pointer flex items-center gap-1.5 transition-colors"
                               >
@@ -6354,6 +6358,16 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
           teacherUid={user.uid}
           onClose={() => setViewingSubmission(null)}
           onViewOriginal={(subToInspect) => setViewingOriginalSubmission(subToInspect)}
+          onOpenPlagiarismForStudent={(stuUid) => {
+            const sessId =
+              viewingSubmission.examSessionId ||
+              activeSelectedExamProcess?.id ||
+              mergedExamProcesses[0]?.id ||
+              null;
+            if (!sessId) return;
+            setPlagiarismInitialStudentUid(stuUid);
+            setPlagiarismSessionId(sessId);
+          }}
           onClearGrade={async (submissionId) => {
             const target = submissions.find((s) => s.id === submissionId) || viewingSubmission;
             await handleClearSubmissionGrade(target);
@@ -6424,6 +6438,16 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
           classExams={classExamMaterials}
           classDatabaseScripts={classDbMaterials}
           onClose={() => setViewingOriginalSubmission(null)}
+          onOpenPlagiarismForStudent={(stuUid) => {
+            const sessId =
+              viewingOriginalSubmission.examSessionId ||
+              activeSelectedExamProcess?.id ||
+              mergedExamProcesses[0]?.id ||
+              null;
+            if (!sessId) return;
+            setPlagiarismInitialStudentUid(stuUid);
+            setPlagiarismSessionId(sessId);
+          }}
           onApplyCutsAndRegrade={async ({
             submission: targetSub,
             strictness: chosenStrictness,
@@ -6497,6 +6521,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
           onOpenPlagiarism={() => {
             const targetId = analyticsExamProcess.id;
             setAnalyticsSessionId(null);
+            setPlagiarismInitialStudentUid(null);
             setPlagiarismSessionId(targetId);
           }}
         />
@@ -6507,7 +6532,19 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         <ExamPlagiarismModal
           examProcess={plagiarismExamProcess}
           className={selectedClass.name}
-          onClose={() => setPlagiarismSessionId(null)}
+          examTemplateSql={
+            classExamMaterials.find((e) => {
+              const rawTitle = (e.title || '').trim().toLowerCase();
+              const shortTitle = rawTitle.replace(/^script[_\s-]*/i, '');
+              const lbl = plagiarismExamProcess.label.toLowerCase();
+              return (rawTitle && lbl.includes(rawTitle)) || (shortTitle && lbl.includes(shortTitle));
+            })?.content || classExamMaterials[0]?.content
+          }
+          initialStudentUid={plagiarismInitialStudentUid}
+          onClose={() => {
+            setPlagiarismSessionId(null);
+            setPlagiarismInitialStudentUid(null);
+          }}
         />
       )}
 

@@ -601,6 +601,23 @@ html.beige .teacher-theme-scope :is([class*="bg-zinc-500/1"], [class*="bg-zinc-5
   border-color: rgba(95, 82, 76, 0.35) !important;
 }
 
+html.light .teacher-theme-scope :is([class*="bg-slate-400/2"], [class*="bg-slate-500/2"]),
+html.beige .teacher-theme-scope :is([class*="bg-slate-400/2"], [class*="bg-slate-500/2"]) {
+  background-color: #E2E8F0 !important;
+  color: #1E293B !important;
+  border-color: #94A3B8 !important;
+}
+html.light .teacher-theme-scope :is([class*="bg-slate-400/2"], [class*="bg-slate-500/2"]) .text-slate-100,
+html.light .teacher-theme-scope :is([class*="bg-slate-400/2"], [class*="bg-slate-500/2"]) .text-slate-200,
+html.beige .teacher-theme-scope :is([class*="bg-slate-400/2"], [class*="bg-slate-500/2"]) .text-slate-100,
+html.beige .teacher-theme-scope :is([class*="bg-slate-400/2"], [class*="bg-slate-500/2"]) .text-slate-200,
+html.light .teacher-theme-scope .ranking-silver-badge,
+html.beige .teacher-theme-scope .ranking-silver-badge {
+  background-color: #E2E8F0 !important;
+  color: #1E293B !important;
+  border-color: #64748B !important;
+}
+
 /* Botões e pílulas sólidas recebem preenchimento escuro robusto + texto branco nos temas claros */
 html.light .teacher-theme-scope .bg-purple-600:not([class*="bg-purple-600/"]),
 html.beige .teacher-theme-scope .bg-purple-600:not([class*="bg-purple-600/"]) {

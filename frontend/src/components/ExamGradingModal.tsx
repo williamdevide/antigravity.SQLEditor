@@ -30,6 +30,7 @@ interface ExamGradingModalProps {
   onClearGrade?: (submissionId: string) => Promise<void>;
   onDeleteSubmission?: (submissionId: string) => void;
   onViewOriginal?: (submission: SavedScriptItem) => void;
+  onOpenPlagiarismForStudent?: (studentUid: string) => void;
 }
 
 /**
@@ -46,6 +47,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
   onClearGrade,
   onDeleteSubmission,
   onViewOriginal,
+  onOpenPlagiarismForStudent,
 }) => {
   const [currentSubmission, setCurrentSubmission] = useState<SavedScriptItem>(initialSubmission);
   const [selectedExamId, setSelectedExamId] = useState<string>(classExams[0]?.id || '');
@@ -259,6 +261,18 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap justify-end">
+            {onOpenPlagiarismForStudent && currentSubmission.authorUid && (
+              <button
+                type="button"
+                onClick={() => onOpenPlagiarismForStudent(currentSubmission.authorUid!)}
+                title="Comparar este aluno com outros colegas da prova para verificar plágio"
+                className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-600 border border-rose-500/35 text-rose-300 hover:text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[15px]">plagiarism</span>
+                <span>Comparar Plágio</span>
+              </button>
+            )}
+
             {onViewOriginal && (
               <button
                 type="button"
