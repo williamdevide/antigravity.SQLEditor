@@ -88,6 +88,9 @@ const examPromptExtractor = await import(
 const firestoreCache = await import(
   pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/firestoreCache.ts')).href
 );
+const navPersistence = await import(
+  pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/navigationPersistence.ts')).href
+);
 
 let passedCount = 0;
 let failedCount = 0;
@@ -2000,6 +2003,83 @@ await runTest('18.4 Gráfico de Rendimento Individual exibe 4 linhas pontilhadas
   assert.ok(analyticsSrc.includes('analytics.classSummary.averageScore'));
   assert.ok(analyticsSrc.includes('Linhas de Referência:'));
   assert.ok(analyticsSrc.includes('border-dashed'));
+});
+
+// ---------------------------------------------------------------------------
+// 19. Persistência F5, Padronização em 2 Modos e Edição de Nomes pelo Admin
+// ---------------------------------------------------------------------------
+await runTest('19.1 Persistência de navegação no F5 (App aguarda authLoading e restaura abas/turma/avaliação/modal)', () => {
+  // Testa helper navigationPersistence com mock simples de window.sessionStorage
+  const backing = new Map();
+  const prevWin = globalThis.window;
+  globalThis.window = {
+    sessionStorage: {
+      getItem: (k) => (backing.has(k) ? backing.get(k) : null),
+      setItem: (k, v) => backing.set(k, String(v)),
+    },
+  };
+  try {
+    navPersistence.savePersistedNavigationState({
+      activeView: 'teacher-panel',
+      workspaceLayoutMode: 'split',
+      teacher: {
+        classId: 'cls_1',
+        activeResourcePanel: 'submissions',
+        selectedExamSessionId: 'exam_1',
+        openModal: 'analytics',
+        analyticsTab: 'charts',
+        analyticsSortMode: 'ranking',
+      },
+    });
+    const loaded = navPersistence.loadPersistedNavigationState();
+    assert.equal(loaded.activeView, 'teacher-panel');
+    assert.equal(loaded.workspaceLayoutMode, 'split');
+    assert.equal(loaded.teacher?.classId, 'cls_1');
+    assert.equal(loaded.teacher?.selectedExamSessionId, 'exam_1');
+    assert.equal(loaded.teacher?.analyticsSortMode, 'ranking');
+  } finally {
+    globalThis.window = prevWin;
+  }
+
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/App.tsx'), 'utf8');
+  const teacherSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'), 'utf8');
+  const profileSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/components/UserProfileView.tsx'), 'utf8');
+  const adminSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/components/AdminPanelView.tsx'), 'utf8');
+  const myClassSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/components/MyClassView.tsx'), 'utf8');
+
+  assert.ok(appSrc.includes('loading: authLoading'));
+  assert.ok(appSrc.includes('if (authLoading) return;'));
+  assert.ok(appSrc.includes('loadPersistedNavigationState'));
+  assert.ok(teacherSrc.includes('pendingModalRestoreRef') && teacherSrc.includes('prevSelectedClassIdRef'));
+  assert.ok(profileSrc.includes('savePersistedNavigationState({ profileTab: activeProfileTab })'));
+  assert.ok(adminSrc.includes('savePersistedNavigationState({ adminTab })'));
+  assert.ok(myClassSrc.includes('savePersistedNavigationState({ myClassTab: activeSubTab })'));
+});
+
+await runTest('19.2 Padronizar Nomes oferece opções "Somente Aluno(a) SQLEditor" e "Todos pelo E-mail"', () => {
+  assert.equal(nameFormatter.isGenericStudentName('Aluno(a) SQLEditor'), true);
+  assert.equal(nameFormatter.isGenericStudentName(''), true);
+  assert.equal(nameFormatter.isGenericStudentName('João Olímpio'), false);
+
+  const classSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/services/classService.ts'), 'utf8');
+  const teacherSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'), 'utf8');
+
+  assert.ok(classSrc.includes("export type StandardizeNamesMode = 'generic_only' | 'all_from_email'"));
+  assert.ok(classSrc.includes('isGenericStudentName(trimmed)'));
+  assert.ok(teacherSrc.includes("handleStandardizeNames('generic_only')"));
+  assert.ok(teacherSrc.includes("handleStandardizeNames('all_from_email')"));
+  assert.ok(teacherSrc.includes('Todos pelo E-mail'));
+});
+
+await runTest('19.3 Administrador pode editar nome de perfis de alunos no Painel Admin e na Turma com propagação', () => {
+  const authSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/services/authService.ts'), 'utf8');
+  const adminSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/components/AdminPanelView.tsx'), 'utf8');
+  const teacherSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'), 'utf8');
+
+  assert.ok(authSrc.includes('export async function adminUpdateUserDisplayName'));
+  assert.ok(authSrc.includes("collection(db, 'class_members')") && authSrc.includes("collection(db, 'savedScripts')"));
+  assert.ok(adminSrc.includes('adminUpdateUserDisplayName') && adminSrc.includes('handleSaveEditedUserName'));
+  assert.ok(teacherSrc.includes('adminUpdateUserDisplayName') && teacherSrc.includes('handleAdminSaveMemberName'));
 });
 
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);

@@ -56,17 +56,24 @@ export function deriveNameFromEmail(email?: string): string {
 }
 
 /**
+ * Indica se o nome de exibição atual é vazio ou genérico/placeholder (ex: "Aluno(a) SQLEditor").
+ */
+export function isGenericStudentName(rawName?: string): boolean {
+  const trimmedName = (rawName || '').trim().replace(/\s+/g, ' ');
+  return (
+    !trimmedName ||
+    INVALID_DISPLAY_NAME_PATTERNS.some((pattern) => pattern.test(trimmedName))
+  );
+}
+
+/**
  * Normaliza o nome de exibição do aluno:
  * - Recalcula a partir do e-mail caso o nome esteja vazio ou seja placeholder como "Aluno(a) SQLEditor".
  * - Formata todas as palavras com apenas a primeira letra maiúscula e o restante minúsculo.
  */
 export function formatStudentDisplayName(rawName?: string, email?: string): string {
   const trimmedName = (rawName || '').trim().replace(/\s+/g, ' ');
-  const isInvalidName =
-    !trimmedName ||
-    INVALID_DISPLAY_NAME_PATTERNS.some((pattern) => pattern.test(trimmedName));
-
-  if (!isInvalidName) {
+  if (!isGenericStudentName(trimmedName)) {
     return toTitleCasePtBr(trimmedName);
   }
 

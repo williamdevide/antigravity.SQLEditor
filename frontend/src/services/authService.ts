@@ -20,13 +20,17 @@ import {
   getDocs,
   query,
   orderBy,
+  where,
+  writeBatch,
+  updateDoc,
 } from 'firebase/firestore';
 import { auth, db, googleProvider } from './firebase';
 import type { UserProfile, UserRole, UserStatus } from '../types';
 import { logSystemEvent } from './auditService';
 import { trackFirestoreOp } from './firestoreTelemetryService';
-import { getClassByCode, requestJoinClass } from './classService';
-import { formatStudentDisplayName } from '../utils/studentNameFormatter';
+import { getClassByCode, requestJoinClass, invalidateClassCaches } from './classService';
+import { invalidateScriptCaches } from './scriptService';
+import { formatStudentDisplayName, toTitleCasePtBr } from '../utils/studentNameFormatter';
 
 // E-mail oficial do Administrador / Professor com privilégios automáticos
 export const ADMIN_EMAIL = 'williamdevide@gmail.com';
@@ -602,5 +606,82 @@ export async function deleteUserPermanently(
     targetEmail: targetUser.email,
     details: `Administrador ${adminUser.displayName} excluiu permanentemente o usuário ${targetUser.displayName} (${targetUser.email}, perfil: ${targetUser.role.toUpperCase()}) da plataforma.`,
   });
+}
+
+/**
+ * Permite ao Administrador atualizar manualmente o nome de exibição (displayName) de qualquer aluno/usuário,
+ * propagando automaticamente a alteração para users/{uid}, class_members e entregas (savedScripts).
+ */
+export async function adminUpdateUserDisplayName(params: {
+  targetUid: string;
+  targetEmail: string;
+  previousName: string;
+  newDisplayName: string;
+  adminProfile: UserProfile;
+}): Promise<{ updatedName: string; propagatedCount: number }> {
+  const isAuthorizedAdmin =
+    params.adminProfile.role === 'admin' ||
+    params.adminProfile.email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+  if (!isAuthorizedAdmin) {
+    throw new Error('Apenas o Administrador possui permissão para editar nomes de perfis.');
+  }
+
+  const normalized = toTitleCasePtBr(params.newDisplayName || '').slice(0, 100);
+  if (!normalized || normalized.length < 2) {
+    throw new Error('Informe um nome válido com pelo menos 2 caracteres.');
+  }
+
+  const now = new Date().toISOString();
+  await updateDoc(doc(db, 'users', params.targetUid), {
+    displayName: normalized,
+    updatedAt: now,
+  });
+  trackFirestoreOp('write', 1, 'auth');
+
+  // Propaga para vínculos em turmas (class_members) e entregas de avaliações (savedScripts)
+  const [membersSnap, scriptsSnap] = await Promise.all([
+    getDocs(query(collection(db, 'class_members'), where('studentUid', '==', params.targetUid))),
+    getDocs(query(collection(db, 'savedScripts'), where('authorUid', '==', params.targetUid))),
+  ]);
+  trackFirestoreOp('read', membersSnap.size + scriptsSnap.size, 'auth');
+
+  const ops: Array<{ ref: ReturnType<typeof doc>; data: Record<string, any> }> = [];
+  membersSnap.forEach((d) => {
+    const data = d.data() as { studentName?: string };
+    if ((data.studentName || '').trim() !== normalized) {
+      ops.push({ ref: doc(db, 'class_members', d.id), data: { studentName: normalized } });
+    }
+  });
+  scriptsSnap.forEach((d) => {
+    const data = d.data() as { authorName?: string };
+    if ((data.authorName || '').trim() !== normalized) {
+      ops.push({ ref: doc(db, 'savedScripts', d.id), data: { authorName: normalized } });
+    }
+  });
+
+  const chunkSize = 400;
+  for (let i = 0; i < ops.length; i += chunkSize) {
+    const chunk = ops.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    chunk.forEach((op) => batch.update(op.ref, op.data));
+    await batch.commit();
+    trackFirestoreOp('write', chunk.length, 'auth');
+  }
+
+  invalidateClassCaches();
+  invalidateScriptCaches();
+
+  await logSystemEvent({
+    type: 'ROLE_CHANGED',
+    authorUid: params.adminProfile.uid,
+    authorName: params.adminProfile.displayName,
+    authorEmail: params.adminProfile.email,
+    targetUid: params.targetUid,
+    targetName: normalized,
+    targetEmail: params.targetEmail,
+    details: `Administrador ${params.adminProfile.displayName} atualizou o nome do perfil "${params.previousName}" para "${normalized}" (${ops.length} vínculo(s)/entrega(s) sincronizado(s)).`,
+  });
+
+  return { updatedName: normalized, propagatedCount: ops.length };
 }
 

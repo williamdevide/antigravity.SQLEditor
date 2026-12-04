@@ -66,6 +66,10 @@ import {
 } from './services/preferencesStorage';
 import { decodeSharedSchemaHash } from './services/shareSchemaLink';
 import {
+  loadPersistedNavigationState,
+  savePersistedNavigationState,
+} from './utils/navigationPersistence';
+import {
   type AppPreferences,
   type ERStudioPreferences,
 } from './types/preferences';
@@ -136,15 +140,30 @@ function parseActiveViewFromHash(rawHash: string): ActiveView | null {
 }
 
 export const App: React.FC = () => {
-  const { user, userProfile, isAdmin, authModalOpen, authModalInitialTab, closeAuthModal } = useAuth();
+  const {
+    user,
+    userProfile,
+    isAdmin,
+    loading: authLoading,
+    authModalOpen,
+    authModalInitialTab,
+    closeAuthModal,
+  } = useAuth();
   const [preferences, setPreferencesState] = useState<AppPreferences>(() => loadAppPreferences());
-  const [workspaceLayoutMode, setWorkspaceLayoutMode] = useState<'editor' | 'split' | 'der'>('editor');
+  const [workspaceLayoutMode, setWorkspaceLayoutMode] = useState<'editor' | 'split' | 'der'>(() => {
+    const saved = loadPersistedNavigationState().workspaceLayoutMode;
+    return saved === 'split' || saved === 'der' ? saved : 'editor';
+  });
   const [activeExercise, setActiveExercise] = useState<PracticeExerciseItem | null>(null);
   const [isHubModalOpen, setIsHubModalOpen] = useState<boolean>(() => {
     try {
       if (window.sessionStorage.getItem('sqleditor_exam_auto_reload_session')) {
         return false;
       }
+      // Só abre o Hub de Boas-Vindas na primeira entrada da aba, não a cada F5
+      const alreadyBooted = window.sessionStorage.getItem('sqleditor_session_booted') === '1';
+      window.sessionStorage.setItem('sqleditor_session_booted', '1');
+      if (alreadyBooted) return false;
       return (
         preferences.ui.showStartupHub &&
         parseActiveViewFromHash(window.location.hash) === 'workspace'
@@ -160,9 +179,11 @@ export const App: React.FC = () => {
         return 'workspace';
       }
       const fromHash = parseActiveViewFromHash(window.location.hash);
-      // Se há rota explícita por hash (ex: #editor, #der, #guia, #feedback), honra o hash
+      // Se há rota explícita por hash (ex: #editor, #der, #turmas, #admin), honra o hash
       if (fromHash) return fromHash;
-      // Ao entrar no endereço raiz sem hash, SEMPRE abre a página inicial institucional (landing)
+      // Caso o hash não esteja presente (ex: recarregamento no root ou navegador que omitiu fragment), restaura da sessão
+      const persisted = loadPersistedNavigationState().activeView;
+      if (persisted) return persisted;
       return 'landing';
     } catch (_) {}
     return 'landing';
@@ -170,6 +191,7 @@ export const App: React.FC = () => {
 
   const setActiveView = useCallback((view: ActiveView) => {
     setActiveViewState(view);
+    savePersistedNavigationState({ activeView: view });
     try {
       localStorage.setItem('sqleditor_active_view', view);
       if (view === 'workspace') {
@@ -206,8 +228,14 @@ export const App: React.FC = () => {
     } catch (_) {}
   }, []);
 
-  // Se o usuário deslogar enquanto estiver em telas restritas (perfil, minha classe, admin, turmas), redireciona imediatamente para a landing page
+  // Persiste activeView e layoutMode do editor para restaurar exatamente no mesmo ponto após F5
   useEffect(() => {
+    savePersistedNavigationState({ activeView, workspaceLayoutMode });
+  }, [activeView, workspaceLayoutMode]);
+
+  // Só redireciona views restritas quando o Firebase terminar de restaurar a sessão e realmente não houver usuário logado
+  useEffect(() => {
+    if (authLoading) return;
     if (
       !user &&
       (activeView === 'profile' ||
@@ -217,7 +245,7 @@ export const App: React.FC = () => {
     ) {
       setActiveView('landing');
     }
-  }, [user, activeView, setActiveView]);
+  }, [authLoading, user, activeView, setActiveView]);
 
   const handleUpdatePreferences = useCallback((next: AppPreferences) => {
     setPreferencesState(next);
@@ -3481,6 +3509,17 @@ export const App: React.FC = () => {
             />
           ) : activeView === 'about' ? (
             <AboutView onBackToWorkspace={() => setActiveView('workspace')} />
+          ) : authLoading &&
+            (activeView === 'profile' ||
+              activeView === 'admin-panel' ||
+              activeView === 'teacher-panel' ||
+              activeView === 'my-class') ? (
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 p-8 text-center">
+              <div className="w-8 h-8 border-2 border-[#FF6B00] border-t-transparent rounded-full animate-spin" />
+              <p className="text-xs font-semibold text-[var(--text-secondary)]">
+                Restaurando sessão e posição anterior...
+              </p>
+            </div>
           ) : activeView === 'profile' ? (
             <UserProfileView
               onBackToWorkspace={() => setActiveView('workspace')}

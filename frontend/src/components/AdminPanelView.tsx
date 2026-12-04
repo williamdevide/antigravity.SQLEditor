@@ -6,8 +6,13 @@ import {
   approveTeacher,
   rejectTeacher,
   deleteUserPermanently,
+  adminUpdateUserDisplayName,
   ADMIN_EMAIL,
 } from '../services/authService';
+import {
+  loadPersistedNavigationState,
+  savePersistedNavigationState,
+} from '../utils/navigationPersistence';
 import {
   getAllSystemEvents,
   getEventTypeLabel,
@@ -26,7 +31,17 @@ type SortDirection = 'asc' | 'desc';
 
 export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ onBackToWorkspace }) => {
   const { isAdmin, userProfile } = useAuth();
-  const [adminTab, setAdminTab] = useState<'monitoring' | 'users' | 'audit'>('monitoring');
+  const [adminTab, setAdminTab] = useState<'monitoring' | 'users' | 'audit'>(() => {
+    const saved = loadPersistedNavigationState().adminTab;
+    return saved === 'users' || saved === 'audit' ? saved : 'monitoring';
+  });
+  const [editingNameUserUid, setEditingNameUserUid] = useState<string | null>(null);
+  const [editingNameValue, setEditingNameValue] = useState('');
+  const [isSavingEditedName, setIsSavingEditedName] = useState(false);
+
+  useEffect(() => {
+    savePersistedNavigationState({ adminTab });
+  }, [adminTab]);
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   
@@ -145,6 +160,40 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ onBackToWorkspac
       loadAuditEvents();
     } catch (err: any) {
       alert('Erro ao atualizar permissão: ' + err?.message);
+    }
+  };
+
+  // Edição direta do nome de perfil de aluno/usuário pelo Administrador (com propagação)
+  const handleSaveEditedUserName = async (userItem: UserProfile) => {
+    if (!userProfile) return;
+    const trimmed = editingNameValue.trim();
+    if (trimmed.length < 2) {
+      alert('Informe um nome válido com pelo menos 2 caracteres.');
+      return;
+    }
+    try {
+      setIsSavingEditedName(true);
+      const { updatedName, propagatedCount } = await adminUpdateUserDisplayName({
+        targetUid: userItem.uid,
+        targetEmail: userItem.email,
+        previousName: userItem.displayName,
+        newDisplayName: trimmed,
+        adminProfile: userProfile,
+      });
+      setUsers((prev) =>
+        prev.map((u) => (u.uid === userItem.uid ? { ...u, displayName: updatedName } : u))
+      );
+      setEditingNameUserUid(null);
+      setEditingNameValue('');
+      setActionMessage(
+        `Nome atualizado para "${updatedName}" (${propagatedCount} vínculo(s)/entrega(s) sincronizado(s)).`
+      );
+      setTimeout(() => setActionMessage(null), 4000);
+      loadAuditEvents();
+    } catch (err: any) {
+      alert('Erro ao editar nome: ' + (err?.message || 'Erro'));
+    } finally {
+      setIsSavingEditedName(false);
     }
   };
 
@@ -725,17 +774,72 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ onBackToWorkspac
                                   </div>
                                 )}
                                 <div>
-                                  <p className="font-bold flex items-center gap-1.5">
-                                    <span>{item.displayName}</span>
-                                    {item.emailVerified && (
-                                      <span
-                                        className="material-symbols-outlined text-[13px] text-[var(--status-success)]"
-                                        title="E-mail verificado"
+                                  {editingNameUserUid === item.uid ? (
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <input
+                                        type="text"
+                                        value={editingNameValue}
+                                        disabled={isSavingEditedName}
+                                        onChange={(e) => setEditingNameValue(e.target.value)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') handleSaveEditedUserName(item);
+                                          if (e.key === 'Escape') {
+                                            setEditingNameUserUid(null);
+                                            setEditingNameValue('');
+                                          }
+                                        }}
+                                        maxLength={100}
+                                        autoFocus
+                                        className="px-2 py-1 rounded-lg bg-[var(--bg-primary)] border border-[#FF6B00] text-xs font-semibold text-[var(--text-primary)] w-48"
+                                      />
+                                      <button
+                                        type="button"
+                                        disabled={isSavingEditedName}
+                                        onClick={() => handleSaveEditedUserName(item)}
+                                        className="p-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+                                        title="Salvar nome"
                                       >
-                                        verified
-                                      </span>
-                                    )}
-                                  </p>
+                                        <span className="material-symbols-outlined text-[14px]">check</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isSavingEditedName}
+                                        onClick={() => {
+                                          setEditingNameUserUid(null);
+                                          setEditingNameValue('');
+                                        }}
+                                        className="p-1 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-color)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                                        title="Cancelar edição"
+                                      >
+                                        <span className="material-symbols-outlined text-[14px]">close</span>
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <p className="font-bold flex items-center gap-1.5">
+                                      <span>{item.displayName}</span>
+                                      {!isMainAdmin && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingNameUserUid(item.uid);
+                                            setEditingNameValue(item.displayName || '');
+                                          }}
+                                          className="p-0.5 rounded text-[var(--text-muted)] hover:text-[#FF6B00] hover:bg-[var(--bg-primary)] cursor-pointer transition-colors"
+                                          title="Editar nome deste perfil (Administrador)"
+                                        >
+                                          <span className="material-symbols-outlined text-[13px]">edit</span>
+                                        </button>
+                                      )}
+                                      {item.emailVerified && (
+                                        <span
+                                          className="material-symbols-outlined text-[13px] text-[var(--status-success)]"
+                                          title="E-mail verificado"
+                                        >
+                                          verified
+                                        </span>
+                                      )}
+                                    </p>
+                                  )}
                                   <p className="text-[11px] text-[var(--text-secondary)] font-mono">
                                     {item.email}
                                   </p>

@@ -1,4 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState, useEffect } from 'react';
+import {
+  loadPersistedNavigationState,
+  savePersistedNavigationState,
+} from '../utils/navigationPersistence';
 import {
   computeClassAcrossExamsAnalytics,
   computeExamAnalytics,
@@ -43,10 +47,29 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
   onPublishAllGrades,
   onOpenPlagiarism,
 }) => {
-  const [activeTab, setActiveTab] = useState<'table' | 'charts' | 'logs'>('table');
-  const [tableFilter, setTableFilter] = useState<'all' | 'failed'>('all');
-  const [studentSortMode, setStudentSortMode] = useState<StudentSortMode>('alpha');
+  const [activeTab, setActiveTab] = useState<'table' | 'charts' | 'logs'>(() => {
+    const saved = loadPersistedNavigationState().teacher?.analyticsTab;
+    return saved === 'charts' || saved === 'logs' ? saved : 'table';
+  });
+  const [tableFilter, setTableFilter] = useState<'all' | 'failed'>(() => {
+    const saved = loadPersistedNavigationState().teacher?.analyticsTableFilter;
+    return saved === 'failed' ? 'failed' : 'all';
+  });
+  const [studentSortMode, setStudentSortMode] = useState<StudentSortMode>(() => {
+    const saved = loadPersistedNavigationState().teacher?.analyticsSortMode;
+    return saved === 'ranking' ? 'ranking' : 'alpha';
+  });
   const [isPublishingAll, setIsPublishingAll] = useState(false);
+
+  useEffect(() => {
+    savePersistedNavigationState({
+      teacher: {
+        analyticsTab: activeTab,
+        analyticsTableFilter: tableFilter,
+        analyticsSortMode: studentSortMode,
+      },
+    });
+  }, [activeTab, tableFilter, studentSortMode]);
 
   const analytics = useMemo(
     () => computeExamAnalytics(examProcess, approvedMembers),

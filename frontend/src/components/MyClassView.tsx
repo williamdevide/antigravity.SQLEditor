@@ -17,6 +17,10 @@ import {
   markClassMessagesAsRead,
 } from '../services/classroomRealtimeService';
 import { formatStudentDisplayName, compareNamesPtBr } from '../utils/studentNameFormatter';
+import {
+  loadPersistedNavigationState,
+  savePersistedNavigationState,
+} from '../utils/navigationPersistence';
 import type {
   ClassItem,
   ClassMemberItem,
@@ -57,7 +61,14 @@ export const MyClassView: React.FC<MyClassViewProps> = ({
     isAdmin || isProfessor || userProfile?.role === 'professor' || userProfile?.role === 'admin'
   );
 
-  const [activeSubTab, setActiveSubTab] = useState<'chat' | 'grades'>('chat');
+  const [activeSubTab, setActiveSubTab] = useState<'chat' | 'grades'>(() => {
+    const saved = loadPersistedNavigationState().myClassTab;
+    return saved === 'grades' ? 'grades' : 'chat';
+  });
+
+  useEffect(() => {
+    savePersistedNavigationState({ myClassTab: activeSubTab });
+  }, [activeSubTab]);
   const [fetchedTeacherClasses, setFetchedTeacherClasses] = useState<ClassItem[]>(teacherClasses);
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
   const [composeClassId, setComposeClassId] = useState<string>('');

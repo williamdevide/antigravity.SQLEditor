@@ -17,7 +17,12 @@ import { db } from './firebase';
 import { logSystemEvent } from './auditService';
 import { withFirestoreTimeout } from './firestoreUtils';
 import { trackFirestoreOp } from './firestoreTelemetryService';
-import { formatStudentDisplayName, compareNamesPtBr } from '../utils/studentNameFormatter';
+import {
+  formatStudentDisplayName,
+  compareNamesPtBr,
+  deriveNameFromEmail,
+  isGenericStudentName,
+} from '../utils/studentNameFormatter';
 import { createTtlCache } from '../utils/firestoreCache';
 import { invalidateScriptCaches } from './scriptService';
 import type { ClassItem, ClassMemberItem, UserProfile, ClassroomMode, ExamSessionItem } from '../types';
@@ -1071,9 +1076,12 @@ export function subscribeToClassExamSessions(
   );
 }
 
+export type StandardizeNamesMode = 'generic_only' | 'all_from_email';
+
 /**
- * Padroniza no Firestore exclusivamente o nome de exibição de alunos com nome genérico
- * (ex.: "Aluno(a) SQLEditor"), derivando a partir do e-mail institucional ou pessoal.
+ * Padroniza no Firestore o nome de exibição dos alunos de uma turma:
+ * - 'generic_only' (padrão): altera somente registros com nome vazio/genérico (ex.: "Aluno(a) SQLEditor");
+ * - 'all_from_email': recalcula o nome de todos os alunos a partir do e-mail cadastrado.
  * Nunca altera conteúdos SQL, notas ou datas de entrega.
  */
 export async function standardizeClassStudentNames(params: {
@@ -1081,30 +1089,44 @@ export async function standardizeClassStudentNames(params: {
   members: ClassMemberItem[];
   submissions: Array<{ id: string; authorUid: string; authorName: string; authorEmail: string }>;
   isAdmin: boolean;
+  mode?: StandardizeNamesMode;
 }): Promise<number> {
+  const mode: StandardizeNamesMode = params.mode || 'generic_only';
   const operations: Array<{ ref: ReturnType<typeof doc>; data: Record<string, any> }> = [];
   const updatedUserUids = new Set<string>();
 
+  const resolveNextName = (currentName?: string, email?: string): string | null => {
+    const trimmed = (currentName || '').trim();
+    if (mode === 'all_from_email') {
+      const fromEmail = deriveNameFromEmail(email).slice(0, 100);
+      if (fromEmail && fromEmail !== trimmed) return fromEmail;
+      return null;
+    }
+    if (!isGenericStudentName(trimmed)) return null;
+    const clean = formatStudentDisplayName(trimmed, email).slice(0, 100);
+    return clean && clean !== trimmed ? clean : null;
+  };
+
   for (const m of params.members) {
-    const clean = formatStudentDisplayName(m.studentName, m.studentEmail).slice(0, 100);
-    if (clean && clean !== (m.studentName || '').trim()) {
+    const clean = resolveNextName(m.studentName, m.studentEmail);
+    if (clean) {
       operations.push({
         ref: doc(db, 'class_members', m.id),
         data: { studentName: clean },
       });
-    }
-    if (params.isAdmin && m.studentUid && !updatedUserUids.has(m.studentUid) && clean && clean !== (m.studentName || '').trim()) {
-      updatedUserUids.add(m.studentUid);
-      operations.push({
-        ref: doc(db, 'users', m.studentUid),
-        data: { displayName: clean },
-      });
+      if (params.isAdmin && m.studentUid && !updatedUserUids.has(m.studentUid)) {
+        updatedUserUids.add(m.studentUid);
+        operations.push({
+          ref: doc(db, 'users', m.studentUid),
+          data: { displayName: clean },
+        });
+      }
     }
   }
 
   for (const sub of params.submissions) {
-    const clean = formatStudentDisplayName(sub.authorName, sub.authorEmail).slice(0, 100);
-    if (clean && clean !== (sub.authorName || '').trim()) {
+    const clean = resolveNextName(sub.authorName, sub.authorEmail);
+    if (clean) {
       operations.push({
         ref: doc(db, 'savedScripts', sub.id),
         data: { authorName: clean },

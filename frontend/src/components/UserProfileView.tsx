@@ -18,6 +18,10 @@ import {
 } from '../utils/examPromptExtractor';
 import { StudentExamReviewModal } from './StudentExamReviewModal';
 import { getFirebaseErrorMessage } from '../services/firebase';
+import {
+  loadPersistedNavigationState,
+  savePersistedNavigationState,
+} from '../utils/navigationPersistence';
 import type { SavedScriptItem, SavedScriptCategory } from '../types';
 
 interface UserProfileViewProps {
@@ -55,8 +59,15 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
     return null;
   }
 
-  // Navegação por Abas no Perfil
-  const [activeProfileTab, setActiveProfileTab] = useState<'details' | 'scripts' | 'exams'>('details');
+  // Navegação por Abas no Perfil (restaurada em F5)
+  const [activeProfileTab, setActiveProfileTab] = useState<'details' | 'scripts' | 'exams'>(() => {
+    const saved = loadPersistedNavigationState().profileTab;
+    return saved === 'scripts' || saved === 'exams' ? saved : 'details';
+  });
+
+  useEffect(() => {
+    savePersistedNavigationState({ profileTab: activeProfileTab });
+  }, [activeProfileTab]);
 
   // Campos Editáveis de Dados Pessoais
   const [displayName, setDisplayName] = useState('');

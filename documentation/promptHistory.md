@@ -4926,3 +4926,28 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Adicionado botão **Comparar Plágio** nos cabeçalhos de `ExamGradingModal` e `SubmissionOriginalViewerModal` já abrindo o comparador focado no aluno X.
 4. **Validação (`runQualityTests.mjs`, Vite Build & Sanity Check I1DEV-A/B):**
    - Atualizado teste `18.2` e adicionado teste `18.5`: **65/65 aprovados**, build (`tsc -b && vite build`) sem erros e verificação em leitura pura confirmando `0` falsos positivos em I1DEV-A (`avgFull=15.3%`, `avgAns=25.5%`) e destaque preciso em I1DEV-B (`avgFull=23.5%`, `avgAns=48.1%`).
+
+---
+
+### Prompt 77
+> `/agente-orquestrador /grill-me /goal sempre que dou atualizar na página ele volta para a página inicial, quero sempre manter no mesmo ponto que estou`
+>
+> `/agente-orquestrador /grill-me /goal quero o padronizar nomes me de 2 opções: padronizar todos a partir do email ou somente os que estão Aluno(a) SQLEditor. o administrador também pode editar o nome de perfis de alunos.`
+
+**Decisões `/grill-me` aprovadas:**
+- **Persistência no F5:** Restauração completa até o ponto exato (tela principal, turma selecionada, aba `Provas`/`Materiais`/`Chat`/`Alertas`, avaliação selecionada, modal/aba aberta como *Resultados & Gráficos*, *Plágios*, *Editar Correção* ou *Ver Original*, além de abas do Perfil, Painel Admin, Minha Classe e layout do Editor).
+- **Padronizar Nomes:** Duas opções explícitas disponíveis na aba *Matriculados* (`Somente "Aluno(a) SQLEditor"` e `Todos pelo E-mail`).
+- **Edição de Nomes pelo Administrador:** Disponível tanto na tabela de Usuários do Painel Admin quanto inline na lista de alunos matriculados da turma (quando logado como Admin), sempre propagando para `users/{uid}`, `class_members` e entregas `savedScripts`.
+
+**Ações Executadas:**
+1. **Persistência Completa no Refresh (`navigationPersistence.ts`, `App.tsx`, `TeacherPanelView.tsx`, `ExamResultsAnalyticsModal.tsx`, `UserProfileView.tsx`, `AdminPanelView.tsx`, `MyClassView.tsx`):**
+   - Corrigida a condição de corrida no boot de `App.tsx`: telas restritas agora aguardam `authLoading` do Firebase terminar antes de avaliar redirecionamento, evitando retorno forçado para a landing page no F5.
+   - Criado utilitário `navigationPersistence.ts` (`sessionStorage`) persistindo `activeView`, `workspaceLayoutMode`, `profileTab`, `adminTab`, `myClassTab` e estado completo do painel docente (`classId`, `activeResourcePanel`, `activeStudentTab`, `selectedExamSessionId`, `openModal`, `modalSubmissionId`, `plagiarismStudentUid` e filtros/ordenação de Resultados).
+2. **Padronização em 2 Opções (`studentNameFormatter.ts`, `classService.ts`, `TeacherPanelView.tsx`):**
+   - Adicionada função `isGenericStudentName` e suporte ao tipo `StandardizeNamesMode` (`'generic_only' | 'all_from_email'`) em `standardizeClassStudentNames`.
+   - Exibidos ambos os botões de padronização na aba *Matriculados* com contagem ao vivo de registros afetados.
+3. **Edição de Nomes pelo Admin (`authService.ts`, `AdminPanelView.tsx`, `TeacherPanelView.tsx`):**
+   - Implementada `adminUpdateUserDisplayName` com propagação em lote para `users`, `class_members` e `savedScripts`, invalidação de cache e auditoria em `system_events`.
+   - Adicionados controles inline de edição de nome (ícone lápis → campo + salvar/cancelar) nas tabelas de Usuários do Admin e de Alunos da Turma.
+4. **Testes & Build (`runQualityTests.mjs`):**
+   - Adicionados testes `19.1`, `19.2` e `19.3`: **68/68 aprovados** e build (`tsc -b && vite build`) validado sem erros.

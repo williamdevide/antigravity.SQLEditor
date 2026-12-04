@@ -22,7 +22,9 @@ import {
   deleteExamSession,
   subscribeToClassExamSessions,
   standardizeClassStudentNames,
+  type StandardizeNamesMode,
 } from '../services/classService';
+import { adminUpdateUserDisplayName } from '../services/authService';
 import {
   saveScript,
   getTeacherPublishedScripts,
@@ -93,7 +95,17 @@ import {
   verifyExamSqlBackup,
   type ExamSealVerificationResult,
 } from '../utils/examBackupSeal';
-import { formatStudentDisplayName, compareNamesPtBr } from '../utils/studentNameFormatter';
+import {
+  formatStudentDisplayName,
+  compareNamesPtBr,
+  isGenericStudentName,
+  deriveNameFromEmail,
+} from '../utils/studentNameFormatter';
+import {
+  loadPersistedNavigationState,
+  savePersistedNavigationState,
+  type TeacherModalKind,
+} from '../utils/navigationPersistence';
 import type {
   ClassItem,
   ClassMemberItem,
@@ -179,10 +191,18 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   // Feedback e Toasts
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
-  const [activeStudentTab, setActiveStudentTab] = useState<'members' | 'pending' | 'admit' | 'available'>('members');
+  const [activeStudentTab, setActiveStudentTab] = useState<'members' | 'pending' | 'admit' | 'available'>(() => {
+    const saved = loadPersistedNavigationState().teacher?.activeStudentTab;
+    return saved === 'pending' || saved === 'admit' || saved === 'available' ? saved : 'members';
+  });
   const [activeResourcePanel, setActiveResourcePanel] = useState<
     'materials' | 'submissions' | 'chat' | 'alerts' | null
-  >(null);
+  >(() => {
+    const saved = loadPersistedNavigationState().teacher?.activeResourcePanel;
+    return saved === 'materials' || saved === 'submissions' || saved === 'chat' || saved === 'alerts'
+      ? saved
+      : null;
+  });
 
   // Alunos Disponíveis (sem turma)
   const [availableStudents, setAvailableStudents] = useState<UserProfile[]>([]);
@@ -233,7 +253,9 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   // Processos de Avaliação e Entregas dos Alunos
   const [examSessions, setExamSessions] = useState<ExamSessionItem[]>([]);
   const [isLoadingExamSessions, setIsLoadingExamSessions] = useState(false);
-  const [selectedExamSessionId, setSelectedExamSessionId] = useState<string | null>(null);
+  const [selectedExamSessionId, setSelectedExamSessionId] = useState<string | null>(() => {
+    return loadPersistedNavigationState().teacher?.selectedExamSessionId || null;
+  });
   const [expandedExtraSubmissionsByStudent, setExpandedExtraSubmissionsByStudent] = useState<
     Record<string, boolean>
   >({});
@@ -248,9 +270,30 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   const [preserveManualCutsInBatch, setPreserveManualCutsInBatch] = useState<boolean>(true);
   const [examLogs, setExamLogs] = useState<ExamAuditLogItem[]>([]);
   const [isExamLogsModalOpen, setIsExamLogsModalOpen] = useState(false);
-  const [analyticsSessionId, setAnalyticsSessionId] = useState<string | null>(null);
-  const [plagiarismSessionId, setPlagiarismSessionId] = useState<string | null>(null);
-  const [plagiarismInitialStudentUid, setPlagiarismInitialStudentUid] = useState<string | null>(null);
+  const [analyticsSessionId, setAnalyticsSessionId] = useState<string | null>(() => {
+    const t = loadPersistedNavigationState().teacher;
+    return t?.openModal === 'analytics' && t.selectedExamSessionId ? t.selectedExamSessionId : null;
+  });
+  const [plagiarismSessionId, setPlagiarismSessionId] = useState<string | null>(() => {
+    const t = loadPersistedNavigationState().teacher;
+    return t?.openModal === 'plagiarism' && t.selectedExamSessionId ? t.selectedExamSessionId : null;
+  });
+  const [plagiarismInitialStudentUid, setPlagiarismInitialStudentUid] = useState<string | null>(() => {
+    const t = loadPersistedNavigationState().teacher;
+    return t?.openModal === 'plagiarism' ? t.plagiarismStudentUid || null : null;
+  });
+  const pendingModalRestoreRef = useRef<{ kind: 'grading' | 'original'; submissionId: string } | null>(
+    (() => {
+      const t = loadPersistedNavigationState().teacher;
+      if ((t?.openModal === 'grading' || t?.openModal === 'original') && t.modalSubmissionId) {
+        return { kind: t.openModal, submissionId: t.modalSubmissionId };
+      }
+      return null;
+    })()
+  );
+  const prevSelectedClassIdRef = useRef<string | undefined>(
+    loadPersistedNavigationState().teacher?.classId || undefined
+  );
   const [batchGradeSessionId, setBatchGradeSessionId] = useState<string | null>(null);
   const [batchGradeExamId, setBatchGradeExamId] = useState<string>('');
   const [batchGradeAnswerKeySql, setBatchGradeAnswerKeySql] = useState<string>('');
@@ -285,6 +328,9 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
     filter: 'in_grading' | 'graded';
   } | null>(null);
   const [isStandardizingNames, setIsStandardizingNames] = useState(false);
+  const [editingMemberUid, setEditingMemberUid] = useState<string | null>(null);
+  const [editingMemberNameValue, setEditingMemberNameValue] = useState('');
+  const [isSavingMemberName, setIsSavingMemberName] = useState(false);
   const [isImportingBackup, setIsImportingBackup] = useState(false);
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -333,7 +379,11 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
       const list = isAdmin ? await getAllClasses() : await getClassesByTeacher(user.uid);
       setClasses(list);
       setSelectedClass((curr) => {
-        if (!curr && list.length > 0) return list[0];
+        if (!curr && list.length > 0) {
+          const preferredId = loadPersistedNavigationState().teacher?.classId;
+          const preferred = preferredId ? list.find((c) => c.id === preferredId) : null;
+          return preferred || list[0];
+        }
         if (curr) {
           const match = list.find((c) => c.id === curr.id);
           return match || (list.length > 0 ? list[0] : null);
@@ -443,7 +493,21 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   }, [loadTeacherClasses, loadAvailableStudents, isAdmin, loadNormalGlobalCatalog]);
 
   useEffect(() => {
-    setSelectedExamSessionId(null);
+    const classSwitchedByUser =
+      Boolean(prevSelectedClassIdRef.current) &&
+      Boolean(selectedClass?.id) &&
+      prevSelectedClassIdRef.current !== selectedClass?.id;
+
+    if (classSwitchedByUser) {
+      setSelectedExamSessionId(null);
+      setAnalyticsSessionId(null);
+      setPlagiarismSessionId(null);
+      setViewingSubmission(null);
+      setViewingOriginalSubmission(null);
+      pendingModalRestoreRef.current = null;
+    }
+    prevSelectedClassIdRef.current = selectedClass?.id;
+
     setExpandedExtraSubmissionsByStudent({});
     setEditingSessionId(null);
     if (selectedClass?.id) {
@@ -458,6 +522,63 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
       setExamSessions([]);
     }
   }, [selectedClass?.id, loadClassMembers, loadClassMaterials]);
+
+  // Restaura modal de Editar Correção / Ver Original após F5 assim que submissions forem carregadas
+  useEffect(() => {
+    const pending = pendingModalRestoreRef.current;
+    if (!pending || submissions.length === 0) return;
+    const found = submissions.find((s) => s.id === pending.submissionId);
+    if (!found) return;
+    pendingModalRestoreRef.current = null;
+    if (pending.kind === 'original') {
+      setViewingOriginalSubmission(found);
+    } else {
+      setViewingSubmission(found);
+    }
+  }, [submissions]);
+
+  // Persiste continuamente a posição atual no painel docente para sobreviver ao F5
+  useEffect(() => {
+    const pending = pendingModalRestoreRef.current;
+    let openModal: TeacherModalKind = 'none';
+    let modalSubmissionId: string | null = null;
+    if (viewingOriginalSubmission) {
+      openModal = 'original';
+      modalSubmissionId = viewingOriginalSubmission.id;
+    } else if (viewingSubmission) {
+      openModal = 'grading';
+      modalSubmissionId = viewingSubmission.id;
+    } else if (plagiarismSessionId) {
+      openModal = 'plagiarism';
+    } else if (analyticsSessionId) {
+      openModal = 'analytics';
+    } else if (pending) {
+      openModal = pending.kind;
+      modalSubmissionId = pending.submissionId;
+    }
+
+    savePersistedNavigationState({
+      teacher: {
+        classId: selectedClass?.id || prevSelectedClassIdRef.current || null,
+        activeResourcePanel,
+        activeStudentTab,
+        selectedExamSessionId,
+        openModal,
+        modalSubmissionId,
+        plagiarismStudentUid: plagiarismInitialStudentUid,
+      },
+    });
+  }, [
+    selectedClass?.id,
+    activeResourcePanel,
+    activeStudentTab,
+    selectedExamSessionId,
+    analyticsSessionId,
+    plagiarismSessionId,
+    plagiarismInitialStudentUid,
+    viewingSubmission,
+    viewingOriginalSubmission,
+  ]);
 
   // Copiar código da turma com feedback
   const handleCopyCode = (code: string) => {
@@ -1976,15 +2097,21 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   };
 
   const genericNamedMembersCount = useMemo(() => {
-    const memberBad = approvedMembers.filter((m) => {
-      const clean = formatStudentDisplayName(m.studentName, m.studentEmail);
-      return clean !== (m.studentName || '').trim();
-    }).length;
-    const subBad = submissions.filter((s) => {
-      const clean = formatStudentDisplayName(s.authorName, s.authorEmail);
-      return clean !== (s.authorName || '').trim();
-    }).length;
+    const memberBad = approvedMembers.filter((m) => isGenericStudentName(m.studentName)).length;
+    const subBad = submissions.filter((s) => isGenericStudentName(s.authorName)).length;
     return memberBad + subBad;
+  }, [approvedMembers, submissions]);
+
+  const emailStandardizableCount = useMemo(() => {
+    const memberDiff = approvedMembers.filter((m) => {
+      const derived = deriveNameFromEmail(m.studentEmail);
+      return Boolean(derived && derived !== (m.studentName || '').trim());
+    }).length;
+    const subDiff = submissions.filter((s) => {
+      const derived = deriveNameFromEmail(s.authorEmail);
+      return Boolean(derived && derived !== (s.authorName || '').trim());
+    }).length;
+    return memberDiff + subDiff;
   }, [approvedMembers, submissions]);
 
   const handleClearSubmissionGrade = async (sub: SavedScriptItem) => {
@@ -2250,17 +2377,26 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
     }
   };
 
-  const handleStandardizeNames = async () => {
+  const handleStandardizeNames = async (mode: StandardizeNamesMode) => {
     if (!selectedClass || !user) return;
-    if (genericNamedMembersCount === 0) {
-      showFeedback('success', 'Todos os nomes desta turma já estão padronizados!');
+    if (mode === 'generic_only' && genericNamedMembersCount === 0) {
+      showFeedback('success', 'Não há registros com "Aluno(a) SQLEditor" ou nome genérico nesta turma!');
       return;
     }
-    const ok = window.confirm(
-      `Encontrados ${genericNamedMembersCount} registro(s) com nome genérico (ex.: "Aluno(a) SQLEditor").\n\n` +
-        `Deseja padronizá-los agora a partir do e-mail?\n` +
-        `(Apenas o campo nome é atualizado; códigos SQL e notas permanecem intactos.)`
-    );
+    if (mode === 'all_from_email' && emailStandardizableCount === 0) {
+      showFeedback('success', 'Todos os nomes da turma já correspondem exatamente ao e-mail!');
+      return;
+    }
+
+    const confirmMsg =
+      mode === 'generic_only'
+        ? `Encontrados ${genericNamedMembersCount} registro(s) com nome genérico (ex.: "Aluno(a) SQLEditor").\n\n` +
+          `Deseja padronizar SOMENTE esses registros a partir do e-mail?\n` +
+          `(Apenas o campo nome é atualizado; códigos SQL e notas permanecem intactos.)`
+        : `Deseja padronizar TODOS os ${emailStandardizableCount} registro(s) (membros e entregas) desta turma derivando os nomes diretamente do e-mail?\n\n` +
+          `Isso substituirá também apelidos/nomes customizados que diferirem do e-mail (códigos SQL e notas permanecem intactos).`;
+
+    const ok = window.confirm(confirmMsg);
     if (!ok) return;
 
     try {
@@ -2270,21 +2406,60 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         members: approvedMembers,
         submissions,
         isAdmin,
+        mode,
       });
-      await loadClassMembers(selectedClass.id);
+      await Promise.all([loadClassMembers(selectedClass.id), loadSubmissions(selectedClass.id)]);
+      const modeDesc =
+        mode === 'all_from_email' ? 'todos a partir do e-mail' : 'somente Aluno(a) SQLEditor';
       await logExamAuditEvent({
         classId: selectedClass.id,
         action: 'NAMES_STANDARDIZED',
         actorUid: actorInfo.uid,
         actorName: actorInfo.name,
         actorEmail: actorInfo.email,
-        details: `Padronização de nomes executada na turma "${selectedClass.name}": ${updated} registro(s) atualizado(s) a partir do e-mail.`,
+        details: `Padronização de nomes (${modeDesc}) na turma "${selectedClass.name}": ${updated} registro(s) atualizado(s).`,
       });
-      showFeedback('success', `${updated} nome(s) padronizado(s) com sucesso a partir do e-mail!`);
+      showFeedback('success', `${updated} registro(s) padronizado(s) com sucesso (${modeDesc})!`);
     } catch (err: any) {
       showFeedback('error', 'Erro ao padronizar nomes: ' + (err?.message || 'Erro'));
     } finally {
       setIsStandardizingNames(false);
+    }
+  };
+
+  // Edição direta do nome do perfil de um aluno pelo Administrador dentro da lista da turma
+  const handleAdminSaveMemberName = async (member: ClassMemberItem) => {
+    if (!isAdmin || !userProfile) return;
+    const trimmed = editingMemberNameValue.trim();
+    if (trimmed.length < 2) {
+      showFeedback('error', 'Informe um nome válido com pelo menos 2 caracteres.');
+      return;
+    }
+    try {
+      setIsSavingMemberName(true);
+      const { updatedName, propagatedCount } = await adminUpdateUserDisplayName({
+        targetUid: member.studentUid,
+        targetEmail: member.studentEmail,
+        previousName: member.studentName,
+        newDisplayName: trimmed,
+        adminProfile: userProfile,
+      });
+      setMembers((prev) =>
+        prev.map((m) => (m.studentUid === member.studentUid ? { ...m, studentName: updatedName } : m))
+      );
+      setSubmissions((prev) =>
+        prev.map((s) => (s.authorUid === member.studentUid ? { ...s, authorName: updatedName } : s))
+      );
+      setEditingMemberUid(null);
+      setEditingMemberNameValue('');
+      showFeedback(
+        'success',
+        `Nome do perfil atualizado para "${updatedName}" (${propagatedCount} registro(s) sincronizado(s)).`
+      );
+    } catch (err: any) {
+      showFeedback('error', 'Erro ao atualizar nome do aluno: ' + (err?.message || 'Erro'));
+    } finally {
+      setIsSavingMemberName(false);
     }
   };
 
@@ -4912,22 +5087,39 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
               {/* 1. ABA DE MATRICULADOS */}
               {activeStudentTab === 'members' && (
                 <div className="space-y-3">
-                  {!isLoadingMembers && approvedMembers.length > 0 && genericNamedMembersCount > 0 && (
+                  {!isLoadingMembers && approvedMembers.length > 0 && (
                     <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">
                       <span className="text-amber-200 font-medium flex items-center gap-1.5">
                         <span className="material-symbols-outlined text-[16px]">badge</span>
                         <span>
-                          Detectado(s) <strong>{genericNamedMembersCount}</strong> registro(s) com nome genérico (ex.: "Aluno(a) SQLEditor").
+                          Padronizar nomes da turma ({approvedMembers.length} aluno(s) •{' '}
+                          <strong>{genericNamedMembersCount}</strong> registro(s) &quot;Aluno(a) SQLEditor&quot;)
                         </span>
                       </span>
-                      <button
-                        type="button"
-                        disabled={isStandardizingNames}
-                        onClick={handleStandardizeNames}
-                        className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-[11px] cursor-pointer disabled:opacity-50"
-                      >
-                        {isStandardizingNames ? 'Padronizando...' : 'Padronizar Nomes pelo E-mail'}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isStandardizingNames || genericNamedMembersCount === 0}
+                          onClick={() => handleStandardizeNames('generic_only')}
+                          title="Atualiza apenas registros que ainda estão com nome genérico como Aluno(a) SQLEditor"
+                          className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-[11px] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition"
+                        >
+                          {isStandardizingNames
+                            ? 'Padronizando...'
+                            : `Somente "Aluno(a) SQLEditor" (${genericNamedMembersCount})`}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isStandardizingNames || emailStandardizableCount === 0}
+                          onClick={() => handleStandardizeNames('all_from_email')}
+                          title="Recalcula o nome de TODOS os alunos e entregas desta turma a partir do e-mail"
+                          className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition"
+                        >
+                          {isStandardizingNames
+                            ? 'Padronizando...'
+                            : `Todos pelo E-mail (${emailStandardizableCount})`}
+                        </button>
+                      </div>
                     </div>
                   )}
 
@@ -5007,9 +5199,68 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                       }`}
                                       title={pres?.isOnline ? 'Online agora no SQLEditor' : 'Offline'}
                                     />
-                                    <span className="font-semibold text-xs text-[var(--text-primary)] truncate max-w-[240px]">
-                                      {getMemberDisplayName(member)}
-                                    </span>
+                                    {isAdmin && editingMemberUid === member.studentUid ? (
+                                      <div className="flex items-center gap-1">
+                                        <input
+                                          type="text"
+                                          value={editingMemberNameValue}
+                                          disabled={isSavingMemberName}
+                                          onChange={(e) => setEditingMemberNameValue(e.target.value)}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') handleAdminSaveMemberName(member);
+                                            if (e.key === 'Escape') {
+                                              setEditingMemberUid(null);
+                                              setEditingMemberNameValue('');
+                                            }
+                                          }}
+                                          maxLength={100}
+                                          autoFocus
+                                          className="px-2 py-0.5 rounded-lg bg-[var(--bg-primary)] border border-[#FF6B00] text-xs font-semibold text-[var(--text-primary)] w-44"
+                                        />
+                                        <button
+                                          type="button"
+                                          disabled={isSavingMemberName}
+                                          onClick={() => handleAdminSaveMemberName(member)}
+                                          className="p-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+                                          title="Salvar nome do aluno"
+                                        >
+                                          <span className="material-symbols-outlined text-[13px]">check</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isSavingMemberName}
+                                          onClick={() => {
+                                            setEditingMemberUid(null);
+                                            setEditingMemberNameValue('');
+                                          }}
+                                          className="p-0.5 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-[var(--text-muted)] cursor-pointer"
+                                          title="Cancelar edição"
+                                        >
+                                          <span className="material-symbols-outlined text-[13px]">close</span>
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <>
+                                        <span className="font-semibold text-xs text-[var(--text-primary)] truncate max-w-[240px]">
+                                          {getMemberDisplayName(member)}
+                                        </span>
+                                        {isAdmin && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setEditingMemberUid(member.studentUid);
+                                              setEditingMemberNameValue(
+                                                member.studentName || getMemberDisplayName(member)
+                                              );
+                                            }}
+                                            className="p-0.5 rounded text-[var(--text-muted)] hover:text-[#FF6B00] hover:bg-[var(--bg-primary)] cursor-pointer transition-colors"
+                                            title="Editar nome do perfil do aluno (Administrador)"
+                                          >
+                                            <span className="material-symbols-outlined text-[13px]">edit</span>
+                                          </button>
+                                        )}
+                                      </>
+                                    )}
                                     {live?.isFrozen && (
                                       <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400 text-[9px] font-bold whitespace-nowrap">
                                         ❄️ Congelado
