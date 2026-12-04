@@ -33,6 +33,16 @@ export interface StudentMirrorMeta {
   lastUpdatedAt?: string;
 }
 
+export type CorrectionModeTabRole = 'database' | 'exam' | 'answer_key' | 'student_submission';
+
+export interface CorrectionTabMeta {
+  sessionKey: string;
+  examLabel: string;
+  role: CorrectionModeTabRole;
+  sourceSubmissionId?: string;
+  isImmutableSource?: boolean;
+}
+
 export interface TabItem {
   id: string;
   title: string;
@@ -41,6 +51,7 @@ export interface TabItem {
   savedScriptId?: string;
   isProtectedExamTab?: boolean;
   studentMirror?: StudentMirrorMeta;
+  correctionMeta?: CorrectionTabMeta;
 }
 
 export interface QueryResult {
@@ -581,6 +592,32 @@ export interface TablePreviewData {
   rows: Record<string, any>[];
   totalRows: number;
   isLoading?: boolean;
+}
+
+export interface CorrectionMenuItem {
+  id: string;
+  kind: 'student' | 'teacher';
+  examLabel: string;
+  classId?: string;
+  className?: string;
+  grade?: number | null;
+  submittedAt?: string;
+  gradePublished: boolean;
+  hasAnswerKey: boolean;
+  submission?: SavedScriptItem;
+  examScript?: SavedScriptItem;
+}
+
+export interface ActiveCorrectionSession {
+  id: string;
+  kind: 'student' | 'teacher';
+  examLabel: string;
+  className?: string;
+  grade?: number | null;
+  databaseNames: string[];
+  openedTabIds: string[];
+  previousPreset: DatabasePreset;
+  startedAt: string;
 }
 
 

@@ -5,6 +5,7 @@ import {
   type FontTheme,
   type SavedScriptItem,
   type ClassroomMode,
+  type CorrectionMenuItem,
   THEME_OPTIONS,
 } from '../types';
 import { NewTabDropdown } from './NewTabDropdown';
@@ -30,6 +31,11 @@ interface HeaderProps {
   classExercises?: SavedScriptItem[];
   classSolutions?: SavedScriptItem[];
   classExams?: SavedScriptItem[];
+  deliveredExams?: SavedScriptItem[];
+  correctionItems?: CorrectionMenuItem[];
+  onSelectCorrectionItem?: (item: CorrectionMenuItem) => void;
+  activeCorrectionId?: string | null;
+  isTeacherOrAdmin?: boolean;
   classroomMode?: ClassroomMode;
   isExamModeActive?: boolean;
   unreadClassMessagesCount?: number;
@@ -67,6 +73,11 @@ export const Header: React.FC<HeaderProps> = ({
   classExercises = [],
   classSolutions = [],
   classExams = [],
+  deliveredExams = [],
+  correctionItems = [],
+  onSelectCorrectionItem,
+  activeCorrectionId = null,
+  isTeacherOrAdmin = false,
   classroomMode = 'normal',
   isExamModeActive = false,
   unreadClassMessagesCount = 0,
@@ -343,6 +354,11 @@ export const Header: React.FC<HeaderProps> = ({
                 classExercises={classExercises}
                 classSolutions={classSolutions}
                 classExams={classExams}
+                deliveredExams={deliveredExams}
+                correctionItems={correctionItems}
+                onSelectCorrectionItem={onSelectCorrectionItem}
+                activeCorrectionId={activeCorrectionId}
+                isTeacherOrAdmin={isTeacherOrAdmin}
                 classroomMode={classroomMode}
                 isExamModeActive={isExamModeActive}
                 align="left"

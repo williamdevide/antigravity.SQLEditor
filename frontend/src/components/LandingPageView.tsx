@@ -30,12 +30,26 @@ interface ChangelogEntry {
 
 const CHANGELOG_HISTORY: ChangelogEntry[] = [
   {
+    version: 'v4.3.1',
+    date: '04/12/2026',
+    title:
+      'Modo Correção Integrado (BD + Gabarito + Entrega), Persistência Completa no F5, Plágio Dual & Ranking com Linhas de Referência',
+    isLatest: true,
+    tag: 'Lançamento Atual • v4.3.1',
+    items: [
+      'Modo Correção (+ → Carregar Correções): Abertura integrada dos BDs da prova no motor SQL + Gabarito Oficial + Entrega Final do aluno (após publicação das notas) ou BD + Prova + Gabarito para docentes, com banner dedicado e imutabilidade estrita no frontend e em firestore.rules.',
+      'Persistência Completa no F5: Recarregar a página mantém exatamente a tela, turma, aba, avaliação e modal abertos antes do refresh.',
+      'Análise de Plágios Dual & Comparação Livre X × Y/Z: Detecção por rastreio de arquivo completo (ignorando enunciados na %) e por comparação resposta a resposta (Q1..QN).',
+      'Resultados, Gráficos & Gestão Docente: Ranking individual com ordenação Alfabética/Ranking, 4 linhas pontilhadas de referência (30, 50, 70 e Média da Sala), Padronização de Nomes em 2 modos e edição de nomes de alunos pelo Admin.',
+    ],
+  },
+  {
     version: 'v4.1.3',
     date: '22/11/2026',
     title:
       'Avaliações Encapsuladas por Sessão, Reload Direto no Laboratório, Ocorrências por Aluno & Indicador Alertas x/y',
-    isLatest: true,
-    tag: 'Lançamento Atual • v4.1.3',
+    isLatest: false,
+    tag: 'Atualização v4.1.3',
     items: [
       'Ocorrências Encapsuladas por Avaliação: Cada início de Modo Avaliação gera uma sessão identificável (ex.: "Prova P1") isolando suas ocorrências das avaliações encerradas e de novas provas.',
       'Recarregamento Automático Direto no Laboratório SQL: Ao ativar uma avaliação, os alunos têm backup automático das abas e recarregam direto no editor (#editor) com bancos e scripts da prova.',

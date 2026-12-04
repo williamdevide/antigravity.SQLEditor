@@ -825,7 +825,17 @@ service cloud.firestore {
                          isAdmin()
                        ) &&
                        (
-                         resource.data.authorUid == request.auth.uid ||
+                         (
+                           resource.data.authorUid == request.auth.uid &&
+                           (
+                             resource.data.category != 'exam_submission' ||
+                             resource.data.isTemporary == true ||
+                             (
+                               request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isLatestSubmission']) &&
+                               request.resource.data.isLatestSubmission == false
+                             )
+                           )
+                         ) ||
                          isAdmin() ||
                          (
                            isTeacherApproved() &&
@@ -836,10 +846,13 @@ service cloud.firestore {
                          )
                        );
 
-      // Exclusão: o próprio autor do script, Administrador ou o professor da turma para materiais e avaliações da sua turma
+      // Exclusão: o próprio autor do script (entregas finais são imutáveis para alunos), Administrador ou o professor da turma
       allow delete: if isAuthenticated() &&
                        (
-                         resource.data.authorUid == request.auth.uid ||
+                         (
+                           resource.data.authorUid == request.auth.uid &&
+                           (resource.data.category != 'exam_submission' || resource.data.isTemporary == true)
+                         ) ||
                          isAdmin() ||
                          (
                            isTeacherApproved() &&

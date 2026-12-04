@@ -20,6 +20,12 @@ import { MyClassView } from './components/MyClassView';
 import { AuthModal } from './components/AuthModal';
 import { NavigationHubModal } from './components/NavigationHubModal';
 import { PostExamRecoveryModal } from './components/PostExamRecoveryModal';
+import { CorrectionModeBanner } from './components/CorrectionModeBanner';
+import {
+  buildStudentCorrectionMenuItems,
+  buildTeacherCorrectionMenuItems,
+  resolveCorrectionBundle,
+} from './utils/examCorrectionMode';
 import { useAuth } from './context/AuthContext';
 import { useExamAntiCheat, type ExamAlertEvidencePayload } from './hooks/useExamAntiCheat';
 import {
@@ -97,6 +103,9 @@ import type {
   ClassroomMode,
   ClassMessageItem,
   ExamAlertType,
+  CorrectionMenuItem,
+  ActiveCorrectionSession,
+  CorrectionTabMeta,
 } from './types';
 
 const INITIAL_TABS: TabItem[] = [
@@ -323,6 +332,8 @@ export const App: React.FC = () => {
   const isTriggeringExamReloadRef = useRef<boolean>(false);
   const sentOfflineUnloadRef = useRef<boolean>(false);
   const [teacherClasses, setTeacherClasses] = useState<ClassItem[]>([]);
+  const [teacherScriptsByClass, setTeacherScriptsByClass] = useState<Record<string, SavedScriptItem[]>>({});
+  const [activeCorrectionSession, setActiveCorrectionSession] = useState<ActiveCorrectionSession | null>(null);
   const [savedScripts, setSavedScripts] = useState<SavedScriptItem[]>([]);
   const [deliveredExamScripts, setDeliveredExamScripts] = useState<SavedScriptItem[]>([]);
   const [rawClassScripts, setRawClassScripts] = useState<SavedScriptItem[]>([]);
@@ -976,24 +987,52 @@ export const App: React.FC = () => {
   }, [sqlReview, activeTabId, tabs, handleUpdateTabContent]);
 
   // Nova Aba
-  const handleNewTab = useCallback((initialContent?: string, tabName?: string, savedScriptId?: string) => {
-    const newId = `tab-${Date.now()}`;
-    const nextNum = tabs.length + 1;
-    const defaultContent = activeDatabase
-      ? `-- Novo script SQL\nUSE \`${activeDatabase}\`;\n\n`
-      : `-- Novo script SQL\n\n`;
-    const newTab: TabItem = {
-      id: newId,
-      title: tabName || `script_${nextNum}.sql`,
-      content: initialContent !== undefined ? initialContent : defaultContent,
-      savedScriptId,
-    };
-    setTabs(prev => [...prev, newTab]);
-    setActiveTabId(newId);
-    if (activeView !== 'workspace') {
-      setActiveView('workspace');
-    }
-  }, [tabs.length, activeDatabase, activeView, setActiveView]);
+  const handleNewTab = useCallback(
+    (
+      initialContent?: string,
+      tabName?: string,
+      savedScriptId?: string,
+      options?: { correctionMeta?: CorrectionTabMeta }
+    ) => {
+      const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const nextNum = tabs.length + 1;
+      const defaultContent = activeDatabase
+        ? `-- Novo script SQL\nUSE \`${activeDatabase}\`;\n\n`
+        : `-- Novo script SQL\n\n`;
+      const newTab: TabItem = {
+        id: newId,
+        title: tabName || `script_${nextNum}.sql`,
+        content: initialContent !== undefined ? initialContent : defaultContent,
+        savedScriptId,
+        ...(options?.correctionMeta ? { correctionMeta: options.correctionMeta } : {}),
+      };
+      setTabs((prev) => [...prev, newTab]);
+      setActiveTabId(newId);
+      if (activeView !== 'workspace') {
+        setActiveView('workspace');
+      }
+    },
+    [tabs.length, activeDatabase, activeView, setActiveView]
+  );
+
+  const handleOpenSavedScriptTab = useCallback(
+    (script: SavedScriptItem) => {
+      if (script.category === 'exam_submission') {
+        handleNewTab(script.content, script.title, undefined, {
+          correctionMeta: {
+            sessionKey: `delivered_${script.id}`,
+            examLabel: script.examSessionLabel || script.title,
+            role: 'student_submission',
+            sourceSubmissionId: script.id,
+            isImmutableSource: true,
+          },
+        });
+        return;
+      }
+      handleNewTab(script.content, script.title, script.id);
+    },
+    [handleNewTab]
+  );
 
   const handleNewBlankTab = useCallback(() => {
     handleNewTab('');
@@ -1251,7 +1290,12 @@ export const App: React.FC = () => {
     setTabs(prev =>
       prev.map(t =>
         t.id === tabId
-          ? { ...t, savedScriptId, ...(newTitle ? { title: newTitle } : {}) }
+          ? {
+              ...t,
+              savedScriptId,
+              correctionMeta: undefined,
+              ...(newTitle ? { title: newTitle } : {}),
+            }
           : t
       )
     );
@@ -1279,13 +1323,33 @@ export const App: React.FC = () => {
       );
       setDeliveredExamScripts(myDelivered);
 
-      // Se for professor ou admin, busca também as turmas lecionadas
-      if (userProfile?.role === 'admin') {
-        const classes = await getAllClasses();
+      // Se for professor ou admin, busca também as turmas lecionadas e seus materiais para o Modo Correção
+      if (userProfile?.role === 'admin' || userProfile?.role === 'professor') {
+        const classes =
+          userProfile?.role === 'admin'
+            ? await getAllClasses()
+            : await getClassesByTeacher(user.uid);
         setTeacherClasses(classes);
-      } else if (userProfile?.role === 'professor') {
-        const classes = await getClassesByTeacher(user.uid);
-        setTeacherClasses(classes);
+
+        if (classes.length > 0) {
+          const settled = await Promise.allSettled(
+            classes.map(async (cls) => ({
+              classId: cls.id,
+              scripts: await getClassScripts(cls.id),
+            }))
+          );
+          const nextMap: Record<string, SavedScriptItem[]> = {};
+          settled.forEach((res) => {
+            if (res.status === 'fulfilled') {
+              nextMap[res.value.classId] = res.value.scripts;
+            }
+          });
+          setTeacherScriptsByClass(nextMap);
+        } else {
+          setTeacherScriptsByClass({});
+        }
+      } else {
+        setTeacherScriptsByClass({});
       }
 
       // Se estiver matriculado em uma turma
@@ -3272,6 +3336,186 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  // Modo Correção: lista de avaliações disponíveis para Aluno (notas publicadas) ou Professor/Admin
+  const isTeacherOrAdminUser = userProfile?.role === 'professor' || userProfile?.role === 'admin';
+
+  const correctionMenuItems = useMemo<CorrectionMenuItem[]>(() => {
+    if (!user) return [];
+    if (isTeacherOrAdminUser) {
+      return buildTeacherCorrectionMenuItems(teacherClasses, teacherScriptsByClass);
+    }
+    const classNameMap: Record<string, string> = {};
+    if (userProfile?.classId && (activeClassName || activeClassItem?.name)) {
+      classNameMap[userProfile.classId] = activeClassName || activeClassItem?.name || '';
+    }
+    return buildStudentCorrectionMenuItems(deliveredExamScripts, rawClassScripts, classNameMap);
+  }, [
+    user,
+    isTeacherOrAdminUser,
+    teacherClasses,
+    teacherScriptsByClass,
+    userProfile?.classId,
+    activeClassName,
+    activeClassItem?.name,
+    deliveredExamScripts,
+    rawClassScripts,
+  ]);
+
+  // Se uma prova iniciar enquanto o Modo Correção estiver ativo, limpa o estado da correção
+  useEffect(() => {
+    if (isExamModeActive && activeCorrectionSession) {
+      setActiveCorrectionSession(null);
+    }
+  }, [isExamModeActive, activeCorrectionSession]);
+
+  const handleLoadCorrectionItem = useCallback(
+    async (item: CorrectionMenuItem) => {
+      if (isExamModeActiveRef.current || activeClassroomMode === 'exam') {
+        alert('O Modo Correção fica indisponível durante a realização de uma avaliação.');
+        return;
+      }
+
+      let classScriptsForExam: SavedScriptItem[] = [];
+      if (item.kind === 'teacher' && item.classId) {
+        classScriptsForExam =
+          teacherScriptsByClass[item.classId] || (await getClassScripts(item.classId));
+      } else {
+        classScriptsForExam =
+          rawClassScriptsRef.current.length > 0
+            ? rawClassScriptsRef.current
+            : item.classId
+            ? await getClassScripts(item.classId)
+            : [];
+      }
+
+      const bundle = resolveCorrectionBundle({
+        item,
+        classScripts: classScriptsForExam,
+      });
+
+      const sessionKey = `corr_${item.id}_${Date.now()}`;
+      const previousSessionId = activeCorrectionSession?.id;
+      const previousPresetToRestore: DatabasePreset =
+        activeCorrectionSession?.previousPreset ??
+        (currentPreset === 'exam'
+          ? isStudentInClass && activeClassroomMode === 'classroom'
+            ? 'teacher_class'
+            : 'class'
+          : currentPreset);
+
+      const makeTab = (
+        spec: {
+          title: string;
+          content: string;
+          role: CorrectionTabMeta['role'];
+          sourceSubmissionId?: string;
+        },
+        idx: number
+      ): TabItem => ({
+        id: `tab-${sessionKey}-${spec.role}-${idx}`,
+        title: spec.title,
+        content: spec.content,
+        savedScriptId: undefined,
+        correctionMeta: {
+          sessionKey,
+          examLabel: bundle.examLabel,
+          role: spec.role,
+          sourceSubmissionId: spec.sourceSubmissionId,
+          isImmutableSource: true,
+        },
+      });
+
+      const createdTabs: TabItem[] = [];
+      bundle.databaseTabs.forEach((dbTab, idx) => {
+        createdTabs.push(makeTab(dbTab, idx));
+      });
+      if (bundle.examTemplateTab) {
+        createdTabs.push(makeTab(bundle.examTemplateTab, createdTabs.length));
+      }
+      createdTabs.push(makeTab(bundle.answerKeyTab, createdTabs.length));
+      if (bundle.submissionTab) {
+        createdTabs.push(makeTab(bundle.submissionTab, createdTabs.length));
+      }
+
+      const openedTabIds = createdTabs.map((t) => t.id);
+      const focusTab =
+        createdTabs.find((t) => t.correctionMeta?.role === 'student_submission') ||
+        createdTabs.find((t) => t.correctionMeta?.role === 'answer_key') ||
+        createdTabs[0];
+
+      setTabs((prev) => {
+        const kept = prev.filter(
+          (t) => !previousSessionId || t.correctionMeta?.sessionKey !== previousSessionId
+        );
+        return [...kept, ...createdTabs];
+      });
+      if (focusTab) {
+        setActiveTabId(focusTab.id);
+      }
+      setActiveView('workspace');
+
+      if (bundle.databaseScripts.length > 0) {
+        await handleLoadPreset(
+          'exam',
+          bundle.databaseScripts.map((d) => ({ title: d.title, content: d.content }))
+        );
+      }
+
+      setActiveCorrectionSession({
+        id: sessionKey,
+        kind: item.kind,
+        examLabel: bundle.examLabel,
+        className: item.className,
+        grade: item.grade ?? null,
+        databaseNames: bundle.databaseScripts.map((d) => d.title),
+        openedTabIds,
+        previousPreset: previousPresetToRestore,
+        startedAt: new Date().toISOString(),
+      });
+    },
+    [
+      activeClassroomMode,
+      activeCorrectionSession,
+      currentPreset,
+      handleLoadPreset,
+      isStudentInClass,
+      teacherScriptsByClass,
+      setActiveView,
+    ]
+  );
+
+  const handleExitCorrectionMode = useCallback(async () => {
+    const session = activeCorrectionSession;
+    if (!session) return;
+
+    const currentTabs = tabsRef.current;
+    const remaining = currentTabs.filter(
+      (t) => t.correctionMeta?.sessionKey !== session.id
+    );
+
+    if (remaining.length === 0) {
+      const blankId = `tab-${Date.now()}`;
+      setTabs([
+        {
+          id: blankId,
+          title: 'script_1.sql',
+          content: '-- Modo Correção encerrado.\n\n',
+        },
+      ]);
+      setActiveTabId(blankId);
+    } else {
+      setTabs(remaining);
+      if (!remaining.some((t) => t.id === activeTabIdRef.current)) {
+        setActiveTabId(remaining[0].id);
+      }
+    }
+
+    const presetToRestore: DatabasePreset =
+      session.previousPreset === 'exam' ? 'empty' : session.previousPreset;
+    setActiveCorrectionSession(null);
+    await handleLoadPreset(presetToRestore);
+  }, [activeCorrectionSession, handleLoadPreset]);
+
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
 
   const editorWorkspaceSharedProps = {
@@ -3331,12 +3575,18 @@ export const App: React.FC = () => {
     isEditorFrozen: frozenState.isFrozen,
     classroomName: activeClassName,
     savedScripts,
-    onSelectSavedScript: (script: SavedScriptItem) => handleNewTab(script.content, script.title, script.id),
+    onSelectSavedScript: handleOpenSavedScriptTab,
     classExamples,
     classExercises,
     classSolutions,
     classExams,
     deliveredExams: deliveredExamScripts,
+    correctionItems: correctionMenuItems,
+    onSelectCorrectionItem: handleLoadCorrectionItem,
+    activeCorrectionId:
+      (activeCorrectionSession &&
+        correctionMenuItems.find((m) => activeCorrectionSession.id.includes(`corr_${m.id}_`))?.id) ||
+      null,
     onDeliverExam: handleDeliverExam,
     onExportExamBackup: handleExportExamBackup,
     onScriptSaved: handleScriptSaved,
@@ -3387,11 +3637,21 @@ export const App: React.FC = () => {
             onOpenSolution={handleOpenSolution}
             solutions={solutions}
             savedScripts={savedScripts}
-            onSelectSavedScript={(script: SavedScriptItem) => handleNewTab(script.content, script.title, script.id)}
+            onSelectSavedScript={handleOpenSavedScriptTab}
             classExamples={classExamples}
             classExercises={classExercises}
             classSolutions={classSolutions}
             classExams={classExams}
+            deliveredExams={deliveredExamScripts}
+            correctionItems={correctionMenuItems}
+            onSelectCorrectionItem={handleLoadCorrectionItem}
+            activeCorrectionId={
+              (activeCorrectionSession &&
+                correctionMenuItems.find((m) => activeCorrectionSession.id.includes(`corr_${m.id}_`))
+                  ?.id) ||
+              null
+            }
+            isTeacherOrAdmin={isTeacherOrAdminUser}
             classroomMode={activeClassroomMode}
             isExamModeActive={isExamModeActive}
             unreadClassMessagesCount={unreadClassMessagesCount}
@@ -3413,6 +3673,16 @@ export const App: React.FC = () => {
             showButtonLabels={preferences.ui.showHeaderButtonLabels}
             teacherClassesCount={teacherClasses.length}
           />
+
+          {/* Banner de Modo Correção Ativo */}
+          {activeCorrectionSession && !isExamModeActive && (activeView === 'workspace' || activeView === 'er-diagram') && (
+            <CorrectionModeBanner
+              session={activeCorrectionSession}
+              onExitCorrectionMode={() => {
+                void handleExitCorrectionMode();
+              }}
+            />
+          )}
 
           {/* Banner de Desafio Ativo Acoplado ao Topo da Tela */}
           {activeExercise && (activeView === 'workspace' || activeView === 'er-diagram') && (

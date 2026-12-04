@@ -4951,3 +4951,40 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Adicionados controles inline de edição de nome (ícone lápis → campo + salvar/cancelar) nas tabelas de Usuários do Admin e de Alunos da Turma.
 4. **Testes & Build (`runQualityTests.mjs`):**
    - Adicionados testes `19.1`, `19.2` e `19.3`: **68/68 aprovados** e build (`tsc -b && vite build`) validado sem erros.
+
+---
+
+### Prompt 78
+> `/agente-orquestrador /grill-me /goal quero o modo correção. ele serve para que realizemos a correção de uma avaliação, assim ele deve abrir exatamente os arquivos que foram utilizados na avaliação (bds, avaliação e gabarito). esse modo só está disponivel após o professor publicar as notas da avaliação, ele fica  posicionado junto com as opções de criar aba (+), lá aparece agora uma nova opção Carregar Correções e dentro cada uma das avaliações que o aluno já realizou. a diferença é que ao invés de abrir um só script ele abre o bd utilizado na avaliação, o gabarito da avaliação e a entrega final do aluno da avaliação. importantissimo de forma alguma ele tem como alterar a entrega que ele fez na avaliação, mas agora se ele quiser pode salvar nos seus scripts salvos.`
+
+**Decisões `/grill-me` aprovadas:**
+- **Modo Correção Dedicado:** Ao selecionar uma avaliação em `+ → Carregar Correções`, o motor SQL carrega exclusivamente os BDs daquela prova, abre as guias do pacote preservando outras abas do usuário e exibe a faixa `Modo Correção Ativo` com botão `Sair do Modo Correção` para restaurar os BDs anteriores.
+- **Edição e Imutabilidade:** O aluno pode editar e executar consultas livremente no editor para testar a correção, porém a entrega original nunca pode ser sobrescrita (`Ctrl+S` / Salvar sempre cria uma nova cópia pessoal em `Scripts Salvos`, com blindagem também em `firestore.rules`).
+- **Disponibilidade para Docente:** Além dos alunos (exclusivamente para avaliações com `gradePublished === true`), Professores/Admins também visualizam `Carregar Correções` no `+` para abrir `BD + Avaliação + Gabarito` direto em sala.
+
+**Ações Executadas:**
+1. **Tipos & Motor de Resolução (`types/index.ts`, `examCorrectionMode.ts`):**
+   - Adicionados `CorrectionTabMeta`, `CorrectionMenuItem`, `ActiveCorrectionSession` e `correctionMeta` em `TabItem`.
+   - Implementadas `buildStudentCorrectionMenuItems` (filtrando entrega final por avaliação com `gradePublished === true`), `buildTeacherCorrectionMenuItems`, `resolveCorrectionBundle` (selecionando BDs usados na prova via `selectRelevantSetupScripts`, gabarito oficial/reconstruído e entrega final), `isImmutableCorrectionTab` e `buildPersonalCopyFileNameFromTab`.
+2. **UI & Menu `+` (`NewTabDropdown.tsx`, `Header.tsx`, `EditorWorkspace.tsx`, `CorrectionModeBanner.tsx`):**
+   - Adicionada opção **Carregar Correções** dentro do dropdown `+` (fora do Modo Avaliação) no `EditorWorkspace` e no `Header`.
+   - Adicionado banner `CorrectionModeBanner.tsx` com badges dos BDs carregados, nota publicada, aviso de proteção e botão `Sair do Modo Correção`.
+   - Reforçado `handleDirectSaveToProfile` e `onSelectSavedScript` para nunca sobrescrever `exam_submission` nem guias do Modo Correção, criando sempre nova cópia pessoal `student_saved`.
+3. **Orquestração & Blindagem (`App.tsx`, `firestore.rules`):**
+   - Orquestrado `handleLoadCorrectionItem` e `handleExitCorrectionMode` em `App.tsx`, carregando o preset `'exam'` com os BDs filtrados da prova e restaurando o preset anterior ao sair.
+   - Reforçadas as regras de `savedScripts` em `firestore.rules` para impedir que autores alterem conteúdo ou excluam registros `exam_submission` finalizados (permitindo apenas transição de versionamento `isLatestSubmission = false`).
+4. **Validação (`runQualityTests.mjs`):**
+   - Adicionada Seção 20 (`20.1`, `20.2`, `20.3`) cobrindo filtragem de publicação, resolução do pacote BD+Gabarito+Entrega, pacote docente e invariantes de imutabilidade no frontend e nas regras do Firestore.
+
+---
+
+### Prompt 79
+> `/agente-orquestrador /grill-me /goal altere a versão para 4.3.1 e atualize no github`
+
+**Decisão `/grill-me` aprovada:**
+- **Atualização Completa de Release `v4.3.1`:** Atualização dos arquivos de versão (`version.ts`, `package.json`, `package-lock.json`), badge do `README.md` e inclusão da entrada `v4.3.1` em `CHANGELOG_HISTORY` na `LandingPageView.tsx`, seguida de validação completa e `git commit` + `git push origin main`.
+
+**Ações Executadas:**
+1. Atualizado `APP_VERSION` para `'4.3.1'` em `frontend/src/config/version.ts`, `"version": "4.3.1"` em `frontend/package.json` e `frontend/package-lock.json`, e badge `Version-v4.3.1` em `README.md`.
+2. Adicionada entrada `v4.3.1` (`04/12/2026`) no topo de `CHANGELOG_HISTORY` em `frontend/src/components/LandingPageView.tsx` consolidando Modo Correção, Persistência F5, Plágio Dual, Ranking e Gestão Docente.
+3. Executada bateria de testes (`test:quality`), build (`tsc -b && vite build`) e envio para o repositório remoto GitHub (`origin main`).

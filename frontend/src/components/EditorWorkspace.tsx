@@ -16,7 +16,12 @@ import type {
   SavedScriptItem,
   ClassItem,
   ClassroomMode,
+  CorrectionMenuItem,
 } from '../types';
+import {
+  isImmutableCorrectionTab,
+  buildPersonalCopyFileNameFromTab,
+} from '../utils/examCorrectionMode';
 import type { SolutionItem } from '../services/scriptsLoader';
 import { registerAllMonacoThemes, getMonacoThemeName } from '../services/monacoThemeHelper';
 import { registerEnhancedSqlLanguage } from '../services/mysqlLanguageDefinition';
@@ -350,6 +355,9 @@ interface EditorWorkspaceProps {
   classSolutions?: SavedScriptItem[];
   classExams?: SavedScriptItem[];
   deliveredExams?: SavedScriptItem[];
+  correctionItems?: CorrectionMenuItem[];
+  onSelectCorrectionItem?: (item: CorrectionMenuItem) => void;
+  activeCorrectionId?: string | null;
   onDeliverExam?: () => void;
   onExportExamBackup?: () => void;
   onScriptSaved?: (savedScript?: SavedScriptItem) => void;
@@ -416,6 +424,9 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   classSolutions = [],
   classExams = [],
   deliveredExams = [],
+  correctionItems = [],
+  onSelectCorrectionItem,
+  activeCorrectionId = null,
   onDeliverExam,
   onExportExamBackup,
   onScriptSaved,
@@ -835,22 +846,18 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       ? savedScripts.find((s) => s.id === tabToSave.savedScriptId && s.authorUid === user.uid)
       : undefined;
 
-    // Regra estrita: scripts da categoria 'exam_submission' (Avaliações Entregues) são imutáveis e protegidos contra sobrescrita
-    const isExamSubmission =
-      ownedSavedScript?.category === 'exam_submission' ||
-      tabToSave.savedScriptId?.startsWith('exam_sub_') ||
-      tabToSave.title.startsWith('[Entrega]');
+    // Regra estrita: scripts da categoria 'exam_submission' e guias do Modo Correção
+    // são imutáveis e nunca podem sobrescrever o registro original da avaliação
+    const isImmutableSource = isImmutableCorrectionTab(tabToSave, ownedSavedScript);
 
     try {
-      if (isExamSubmission) {
-        // Aluno pode carregar a prova entregue para estudo e salvá-la como uma NOVA cópia em Scripts Salvos,
-        // mas o script original entregue em Avaliações Entregues nunca pode ser sobrescrito.
-        const cleanTitle = formatScriptFileName(
-          tabToSave.title.replace(/^\[Entrega\]\s*/i, 'copia_') || 'estudo_avaliacao.sql'
-        );
+      if (isImmutableSource) {
+        // Aluno pode editar/testar no editor e salvar como uma NOVA cópia pessoal em Scripts Salvos,
+        // mas a entrega original e os arquivos oficiais da avaliação nunca são sobrescritos.
+        const cleanTitle = formatScriptFileName(buildPersonalCopyFileNameFromTab(tabToSave.title));
         const saved = await saveScript({
           title: cleanTitle,
-          description: `Cópia pessoal de estudo criada a partir da avaliação entregue em ${new Date().toLocaleString('pt-BR')}`,
+          description: `Cópia pessoal de estudo criada a partir do Modo Correção/Entrega em ${new Date().toLocaleString('pt-BR')}`,
           content: content ?? '',
           authorUid: user.uid,
           authorName,
@@ -863,7 +870,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
         onBindTabSavedScript?.(tabToSave.id, saved.id, cleanTitle);
         onScriptSaved?.(saved);
-        triggerSaveToast(`Salvo como nova cópia pessoal "${cleanTitle}" em Scripts Salvos (entrega original protegida).`);
+        triggerSaveToast(`Salvo como nova cópia pessoal "${cleanTitle}" em Scripts Salvos (original protegido).`);
         return;
       }
 
@@ -1978,6 +1985,28 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             const isActive = tab.id === activeTabId;
             const isEditing = tab.id === editingTabId;
             const mirror = tab.studentMirror;
+            const corrMeta = tab.correctionMeta;
+            const corrRoleIcon =
+              corrMeta?.role === 'database'
+                ? 'database'
+                : corrMeta?.role === 'answer_key'
+                ? 'fact_check'
+                : corrMeta?.role === 'exam'
+                ? 'quiz'
+                : corrMeta?.role === 'student_submission'
+                ? 'lock'
+                : null;
+            const corrIconColor =
+              corrMeta?.role === 'database'
+                ? 'text-cyan-400'
+                : corrMeta?.role === 'answer_key'
+                ? 'text-emerald-400'
+                : corrMeta?.role === 'exam'
+                ? 'text-amber-400'
+                : corrMeta?.role === 'student_submission'
+                ? 'text-purple-400'
+                : 'text-[#FF8533]';
+
             return (
               <div
                 key={tab.id}
@@ -2009,12 +2038,16 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                       ? 'bg-cyan-950/50 text-cyan-200 border-t-2 border-t-cyan-400 font-semibold'
                       : 'bg-cyan-950/20 text-cyan-300/80 hover:text-cyan-200 hover:bg-cyan-950/35'
                     : isActive
-                    ? 'bg-[var(--bg-surface)] text-[var(--accent-yellow)] border-t-2 border-t-[var(--accent-yellow)] font-semibold'
+                    ? corrMeta
+                      ? 'bg-[var(--bg-surface)] text-emerald-400 border-t-2 border-t-emerald-400 font-semibold'
+                      : 'bg-[var(--bg-surface)] text-[var(--accent-yellow)] border-t-2 border-t-[var(--accent-yellow)] font-semibold'
                     : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
                 title={
                   mirror
                     ? `Tela do Aluno: ${mirror.studentName} (${mirror.studentEmail})`
+                    : corrMeta
+                    ? `${tab.title} • Modo Correção (original protegido — Ctrl+S salva cópia pessoal)`
                     : isEditing
                     ? 'Pressione Enter para salvar, Esc para cancelar'
                     : `${tab.title} (Duplo clique ou F2 para renomear, botão direito para opções)`
@@ -2022,10 +2055,10 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               >
                 <span
                   className={`material-symbols-outlined text-[13px] ${
-                    mirror ? 'text-cyan-400' : 'text-[#FF8533]'
+                    mirror ? 'text-cyan-400' : corrMeta ? corrIconColor : 'text-[#FF8533]'
                   }`}
                 >
-                  {mirror ? 'desktop_windows' : 'description'}
+                  {mirror ? 'desktop_windows' : corrRoleIcon || 'description'}
                 </span>
                 {isEditing ? (
                   <input
@@ -2134,6 +2167,10 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               classSolutions={classSolutions}
               classExams={classExams}
               deliveredExams={deliveredExams}
+              correctionItems={correctionItems}
+              onSelectCorrectionItem={onSelectCorrectionItem}
+              activeCorrectionId={activeCorrectionId}
+              isTeacherOrAdmin={userProfile?.role === 'professor' || userProfile?.role === 'admin'}
               classroomMode={classroomMode}
               isExamModeActive={isExamModeActive}
               align="left"
@@ -2655,7 +2692,11 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       <SaveScriptModal
         isOpen={isSaveScriptModalOpen}
         onClose={() => setIsSaveScriptModalOpen(false)}
-        activeTabTitle={activeTab?.title || 'script.sql'}
+        activeTabTitle={
+          isImmutableCorrectionTab(activeTab)
+            ? buildPersonalCopyFileNameFromTab(activeTab?.title || 'script.sql')
+            : activeTab?.title || 'script.sql'
+        }
         activeTabContent={activeTab?.content || ''}
         getLiveContent={() => {
           flushPendingContent();

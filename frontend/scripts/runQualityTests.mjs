@@ -91,6 +91,9 @@ const firestoreCache = await import(
 const navPersistence = await import(
   pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/navigationPersistence.ts')).href
 );
+const examCorrectionMode = await import(
+  pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/examCorrectionMode.ts')).href
+);
 
 let passedCount = 0;
 let failedCount = 0;
@@ -2080,6 +2083,233 @@ await runTest('19.3 Administrador pode editar nome de perfis de alunos no Painel
   assert.ok(authSrc.includes("collection(db, 'class_members')") && authSrc.includes("collection(db, 'savedScripts')"));
   assert.ok(adminSrc.includes('adminUpdateUserDisplayName') && adminSrc.includes('handleSaveEditedUserName'));
   assert.ok(teacherSrc.includes('adminUpdateUserDisplayName') && teacherSrc.includes('handleAdminSaveMemberName'));
+});
+
+// ---------------------------------------------------------------------------
+// 20. Modo Correção (BD + Gabarito + Entrega Final / Imutabilidade)
+// ---------------------------------------------------------------------------
+await runTest('20.1 buildStudentCorrectionMenuItems filtra estritamente gradePublished === true e pega entrega final', () => {
+  const deliveries = [
+    {
+      id: 'sub_1_v1',
+      title: '[Entrega] Prova P1 - Maria',
+      content: 'USE loja_db; SELECT 1;',
+      authorUid: 'u1',
+      authorName: 'Maria',
+      authorEmail: 'maria@senai.br',
+      authorRole: 'aluno',
+      category: 'exam_submission',
+      classIds: ['cls_1'],
+      examSessionId: 'sess_p1',
+      examSessionLabel: 'Avaliação P1',
+      grade: 55,
+      gradePublished: true,
+      isLatestSubmission: false,
+      submittedAt: '2026-12-01T10:00:00Z',
+      createdAt: '2026-12-01T10:00:00Z',
+      updatedAt: '2026-12-01T10:00:00Z',
+    },
+    {
+      id: 'sub_1_v2',
+      title: '[Entrega] Prova P1 - Maria (Versão 2)',
+      content: 'USE loja_db; SELECT * FROM pedidos;',
+      authorUid: 'u1',
+      authorName: 'Maria',
+      authorEmail: 'maria@senai.br',
+      authorRole: 'aluno',
+      category: 'exam_submission',
+      classIds: ['cls_1'],
+      examSessionId: 'sess_p1',
+      examSessionLabel: 'Avaliação P1',
+      grade: 88.5,
+      gradePublished: true,
+      isLatestSubmission: true,
+      submittedAt: '2026-12-01T11:00:00Z',
+      createdAt: '2026-12-01T11:00:00Z',
+      updatedAt: '2026-12-01T11:00:00Z',
+    },
+    {
+      id: 'sub_2_unpublished',
+      title: '[Entrega] Prova P2 - Maria',
+      content: 'SELECT 2;',
+      authorUid: 'u1',
+      authorName: 'Maria',
+      authorEmail: 'maria@senai.br',
+      authorRole: 'aluno',
+      category: 'exam_submission',
+      classIds: ['cls_1'],
+      examSessionId: 'sess_p2',
+      examSessionLabel: 'Avaliação P2',
+      grade: 90,
+      gradePublished: false,
+      submittedAt: '2026-12-02T10:00:00Z',
+      createdAt: '2026-12-02T10:00:00Z',
+      updatedAt: '2026-12-02T10:00:00Z',
+    },
+  ];
+  const classScripts = [
+    {
+      id: 'exam_p1',
+      title: 'Avaliação P1',
+      content: '-- Q1',
+      answerKeySql: 'USE loja_db;\nSELECT * FROM pedidos;',
+      category: 'exam',
+      classIds: ['cls_1'],
+      authorUid: 'prof1',
+      authorName: 'Prof',
+      authorEmail: 'prof@senai.br',
+      authorRole: 'professor',
+      createdAt: '2026-12-01T08:00:00Z',
+      updatedAt: '2026-12-01T08:00:00Z',
+    },
+  ];
+
+  const items = examCorrectionMode.buildStudentCorrectionMenuItems(deliveries, classScripts, {
+    cls_1: 'I1DEV-A',
+  });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].submission?.id, 'sub_1_v2');
+  assert.equal(items[0].grade, 88.5);
+  assert.equal(items[0].className, 'I1DEV-A');
+  assert.equal(items[0].hasAnswerKey, true);
+});
+
+await runTest('20.2 resolveCorrectionBundle seleciona BDs da prova, gabarito (com fallback) e entrega final', () => {
+  const classScripts = [
+    {
+      id: 'db_loja',
+      title: 'bd_loja.sql',
+      content: 'CREATE DATABASE loja_db; USE loja_db; CREATE TABLE pedidos (id INT);',
+      category: 'class_database',
+      classIds: ['cls_1'],
+      visibleInExam: true,
+      authorUid: 'prof1',
+      authorName: 'Prof',
+      authorEmail: 'p@senai.br',
+      authorRole: 'professor',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: 'db_outra_aula',
+      title: 'bd_pizzaria.sql',
+      content: 'CREATE DATABASE pizzaria_db; USE pizzaria_db; CREATE TABLE pizzas (id INT);',
+      category: 'class_database',
+      classIds: ['cls_1'],
+      visibleInExam: false,
+      authorUid: 'prof1',
+      authorName: 'Prof',
+      authorEmail: 'p@senai.br',
+      authorRole: 'professor',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: 'exam_p1',
+      title: 'Avaliação P1',
+      content: '-- Q1: Liste pedidos',
+      answerKeySql: 'USE loja_db;\nSELECT * FROM pedidos;',
+      category: 'exam',
+      classIds: ['cls_1'],
+      authorUid: 'prof1',
+      authorName: 'Prof',
+      authorEmail: 'p@senai.br',
+      authorRole: 'professor',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+  ];
+
+  const items = examCorrectionMode.buildStudentCorrectionMenuItems(
+    [
+      {
+        id: 'sub_1',
+        title: '[Entrega] Avaliação P1 - Aluno',
+        content: 'USE loja_db;\nSELECT id FROM pedidos;',
+        category: 'exam_submission',
+        classIds: ['cls_1'],
+        examSessionLabel: 'Avaliação P1',
+        grade: 75,
+        gradePublished: true,
+        authorUid: 'u1',
+        authorName: 'Aluno',
+        authorEmail: 'a@senai.br',
+        authorRole: 'aluno',
+        submittedAt: '2026-12-01T11:00:00Z',
+        createdAt: '2026-12-01T11:00:00Z',
+        updatedAt: '2026-12-01T11:00:00Z',
+      },
+    ],
+    classScripts
+  );
+
+  const bundle = examCorrectionMode.resolveCorrectionBundle({ item: items[0], classScripts });
+  assert.equal(bundle.databaseScripts.length, 1);
+  assert.equal(bundle.databaseScripts[0].title, 'bd_loja.sql');
+  assert.ok(bundle.answerKeyTab.content.includes('SELECT * FROM pedidos;'));
+  assert.equal(bundle.submissionTab?.sourceSubmissionId, 'sub_1');
+  assert.equal(bundle.submissionTab?.content, 'USE loja_db;\nSELECT id FROM pedidos;');
+  assert.equal(bundle.examTemplateTab, null);
+
+  // Professor também recebe BD + Avaliação + Gabarito
+  const teacherItems = examCorrectionMode.buildTeacherCorrectionMenuItems(
+    [{ id: 'cls_1', name: 'I1DEV-A' }],
+    { cls_1: classScripts }
+  );
+  assert.equal(teacherItems.length, 1);
+  const teacherBundle = examCorrectionMode.resolveCorrectionBundle({
+    item: teacherItems[0],
+    classScripts,
+  });
+  assert.equal(teacherBundle.databaseScripts.length, 1);
+  assert.ok(teacherBundle.examTemplateTab?.content.includes('-- Q1: Liste pedidos'));
+  assert.ok(teacherBundle.answerKeyTab.content.includes('SELECT * FROM pedidos;'));
+  assert.equal(teacherBundle.submissionTab, null);
+});
+
+await runTest('20.3 Imutabilidade de entrega no frontend (isImmutableCorrectionTab) e firestore.rules', () => {
+  assert.equal(
+    examCorrectionMode.isImmutableCorrectionTab({
+      id: 't1',
+      title: '[Minha Entrega] P1.sql',
+      content: 'SELECT 1;',
+      correctionMeta: {
+        sessionKey: 'corr_1',
+        examLabel: 'P1',
+        role: 'student_submission',
+        sourceSubmissionId: 'sub_1',
+        isImmutableSource: true,
+      },
+    }),
+    true
+  );
+  assert.equal(
+    examCorrectionMode.isImmutableCorrectionTab({
+      id: 't2',
+      title: 'meu-script.sql',
+      content: 'SELECT 1;',
+    }),
+    false
+  );
+  assert.equal(
+    examCorrectionMode.buildPersonalCopyFileNameFromTab('[Minha Entrega] Avaliação P1.sql'),
+    'copia_Avaliação P1.sql'
+  );
+
+  const rulesSrc = fs.readFileSync(path.join(ROOT_DIR, 'firestore.rules'), 'utf8');
+  const dropdownSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/NewTabDropdown.tsx'),
+    'utf8'
+  );
+  const bannerSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/CorrectionModeBanner.tsx'),
+    'utf8'
+  );
+
+  assert.ok(rulesSrc.includes("resource.data.category != 'exam_submission'"));
+  assert.ok(rulesSrc.includes("hasOnly(['isLatestSubmission'])"));
+  assert.ok(dropdownSrc.includes('Carregar Correções') && dropdownSrc.includes("'corrections'"));
+  assert.ok(bannerSrc.includes('Modo Correção Ativo') && bannerSrc.includes('Sair do Modo Correção'));
 });
 
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);

@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import type { SolutionItem } from '../services/scriptsLoader';
-import type { SavedScriptItem, ClassroomMode } from '../types';
+import type { SavedScriptItem, ClassroomMode, CorrectionMenuItem } from '../types';
 import { useAuth } from '../context/AuthContext';
 
 interface NewTabDropdownProps {
@@ -15,6 +15,10 @@ interface NewTabDropdownProps {
   classSolutions?: SavedScriptItem[];
   classExams?: SavedScriptItem[];
   deliveredExams?: SavedScriptItem[];
+  correctionItems?: CorrectionMenuItem[];
+  onSelectCorrectionItem?: (item: CorrectionMenuItem) => void;
+  activeCorrectionId?: string | null;
+  isTeacherOrAdmin?: boolean;
   classroomMode?: ClassroomMode;
   isExamModeActive?: boolean;
   triggerButton: (props: {
@@ -24,7 +28,15 @@ interface NewTabDropdownProps {
   align?: 'left' | 'right';
 }
 
-type SubmenuType = 'solutions' | 'saved' | 'examples' | 'exercises' | 'exams' | 'deliveredExams' | null;
+type SubmenuType =
+  | 'solutions'
+  | 'saved'
+  | 'corrections'
+  | 'examples'
+  | 'exercises'
+  | 'exams'
+  | 'deliveredExams'
+  | null;
 
 export const NewTabDropdown: React.FC<NewTabDropdownProps> = ({
   onNewBlankTab,
@@ -37,6 +49,10 @@ export const NewTabDropdown: React.FC<NewTabDropdownProps> = ({
   classSolutions = [],
   classExams = [],
   deliveredExams = [],
+  correctionItems = [],
+  onSelectCorrectionItem,
+  activeCorrectionId = null,
+  isTeacherOrAdmin = false,
   classroomMode = 'normal',
   isExamModeActive = false,
   triggerButton,
@@ -125,6 +141,14 @@ export const NewTabDropdown: React.FC<NewTabDropdownProps> = ({
   const handleSavedScriptClick = (script: SavedScriptItem) => {
     if (onSelectSavedScript) {
       onSelectSavedScript(script);
+    }
+    setIsOpen(false);
+    setActiveSubmenu(null);
+  };
+
+  const handleCorrectionClick = (item: CorrectionMenuItem) => {
+    if (onSelectCorrectionItem) {
+      onSelectCorrectionItem(item);
     }
     setIsOpen(false);
     setActiveSubmenu(null);
@@ -467,6 +491,143 @@ export const NewTabDropdown: React.FC<NewTabDropdownProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* Opção 2B: Carregar Correções (BD da prova + Gabarito + Entrega Final / Prova para Professor) */}
+              {user && onSelectCorrectionItem && (
+                <div
+                  className="relative"
+                  onMouseEnter={() => handleMouseEnterSubmenu('corrections')}
+                  onMouseLeave={handleMouseLeaveSubmenu}
+                >
+                  <button
+                    onClick={() =>
+                      setActiveSubmenu((prev) => (prev === 'corrections' ? null : 'corrections'))
+                    }
+                    type="button"
+                    className="w-full px-3 py-2 text-left hover:bg-[var(--bg-hover)] flex items-center justify-between transition-colors cursor-pointer group"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className="material-symbols-outlined text-[17px] text-[#00E676] group-hover:scale-110 transition-transform">
+                        fact_check
+                      </span>
+                      <div className="flex flex-col">
+                        <span className="font-medium text-[12px] text-[var(--text-primary)] flex items-center gap-1.5">
+                          <span>Carregar Correções</span>
+                          {activeCorrectionId && (
+                            <span className="text-[8.5px] font-bold px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/35 uppercase">
+                              Ativo
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-[10px] text-[var(--text-muted)]">
+                          {correctionItems.length > 0
+                            ? `${correctionItems.length} ${
+                                correctionItems.length === 1
+                                  ? 'avaliação disponível'
+                                  : 'avaliações disponíveis'
+                              }`
+                            : isTeacherOrAdmin
+                            ? 'Nenhuma avaliação nas turmas'
+                            : 'Aguardando publicação das notas'}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="material-symbols-outlined text-[16px] text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors">
+                      chevron_right
+                    </span>
+                  </button>
+
+                  {activeSubmenu === 'corrections' && (
+                    <div
+                      className={`absolute ${openSubmenuLeft ? 'right-full mr-1' : 'left-full ml-1'} top-0 min-w-[290px] max-w-[380px] max-h-[390px] overflow-y-auto bg-[var(--bg-surface)] border border-emerald-500/40 rounded-xl shadow-2xl py-1 text-xs font-sans text-[var(--text-primary)] backdrop-blur-md animate-in fade-in zoom-in-95 duration-100`}
+                      onMouseEnter={() => handleMouseEnterSubmenu('corrections')}
+                      onMouseLeave={handleMouseLeaveSubmenu}
+                    >
+                      <div className="px-3 py-1.5 text-[10px] font-semibold text-emerald-400 uppercase tracking-wider border-b border-emerald-500/30 flex items-center justify-between bg-emerald-500/10">
+                        <span className="flex items-center gap-1">
+                          <span className="material-symbols-outlined text-[12px]">fact_check</span>
+                          <span>Modo Correção</span>
+                        </span>
+                        <span className="text-[9px] text-[var(--text-muted)]">
+                          {isTeacherOrAdmin ? 'BD + Prova + Gabarito' : 'BD + Gabarito + Entrega'}
+                        </span>
+                      </div>
+
+                      {correctionItems.length === 0 ? (
+                        <div className="px-3 py-4 text-center text-[var(--text-muted)] text-[11px] space-y-1">
+                          <span className="material-symbols-outlined text-[22px] text-[var(--text-muted)]/60 block mx-auto">
+                            hourglass_empty
+                          </span>
+                          <p className="font-medium text-[var(--text-primary)]">
+                            {isTeacherOrAdmin
+                              ? 'Nenhuma avaliação cadastrada nas turmas'
+                              : 'Nenhuma correção liberada ainda'}
+                          </p>
+                          <p className="text-[10px] leading-snug">
+                            {isTeacherOrAdmin
+                              ? 'Cadastre uma avaliação em Materiais & Provas para abrir o pacote de correção comentado.'
+                              : 'As avaliações realizadas aparecem aqui automaticamente assim que o professor publicar as notas.'}
+                          </p>
+                        </div>
+                      ) : (
+                        correctionItems.map((item) => {
+                          const isCurrent = activeCorrectionId === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              onClick={() => handleCorrectionClick(item)}
+                              type="button"
+                              className={`w-full px-3 py-2 text-left flex items-start gap-2 transition-colors cursor-pointer border-b border-[var(--border-color)]/30 last:border-b-0 group ${
+                                isCurrent
+                                  ? 'bg-emerald-500/15 hover:bg-emerald-500/20'
+                                  : 'hover:bg-emerald-500/10'
+                              }`}
+                            >
+                              <span className="material-symbols-outlined text-[15px] text-emerald-400 shrink-0 mt-0.5 group-hover:scale-110 transition-transform">
+                                {item.kind === 'student' ? 'grading' : 'co_present'}
+                              </span>
+                              <div className="flex flex-col min-w-0 w-full">
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <span className="font-semibold text-[11px] text-[var(--text-primary)] truncate group-hover:text-emerald-400 transition-colors">
+                                    {item.examLabel}
+                                  </span>
+                                  {item.kind === 'student' && typeof item.grade === 'number' ? (
+                                    <span
+                                      className={`text-[9px] font-bold px-1.5 py-0.2 rounded border shrink-0 ${
+                                        item.grade >= 60
+                                          ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/35'
+                                          : 'bg-rose-500/20 text-rose-400 border-rose-500/35'
+                                      }`}
+                                    >
+                                      {item.grade.toFixed(1)} pts
+                                    </span>
+                                  ) : (
+                                    item.className && (
+                                      <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-[var(--bg-secondary)] border border-[var(--border-color)] text-[var(--text-secondary)] shrink-0">
+                                        {item.className}
+                                      </span>
+                                    )
+                                  )}
+                                </div>
+                                <div className="flex items-center justify-between gap-1 mt-1 text-[9px] text-[var(--text-muted)]">
+                                  <span className="font-mono text-emerald-400/90">
+                                    {item.kind === 'student'
+                                      ? 'BD • Gabarito • Minha Entrega'
+                                      : 'BD • Avaliação • Gabarito'}
+                                  </span>
+                                  {item.submittedAt && (
+                                    <span>{new Date(item.submittedAt).toLocaleDateString('pt-BR')}</span>
+                                  )}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Opção Nova: Avaliações Entregues (Aparece fora do Modo Avaliação quando houver entregas do aluno) */}
               {deliveredExams.length > 0 && (
