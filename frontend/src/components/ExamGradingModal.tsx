@@ -181,7 +181,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
     e.preventDefault();
     try {
       setIsSaving(true);
-      const numericGrade = Math.max(0, Math.min(100, Number(grade) || 0));
+      const numericGrade = Math.round(Math.max(0, Math.min(100, Number(grade) || 0)) * 10) / 10;
       const finalAutoDetails: AutoGradeDetails | undefined = autoDetails
         ? {
             ...autoDetails,
@@ -490,11 +490,16 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
               <div className="space-y-3">
                 {autoDetails.items.map((item, idx) => {
                   const status = item.status || (item.passed ? 'correct' : 'wrong');
-                  const maxPts =
+                  const rawMaxPts =
                     item.maxPoints ??
-                    Math.round((100 / Math.max(1, autoDetails.totalQueries)) * 10) / 10;
-                  const currentPts =
+                    100 / Math.max(1, autoDetails.totalQueries);
+                  const maxPts = Math.round(rawMaxPts * 10) / 10;
+                  const rawCurrentPts =
                     item.manualPoints ?? item.earnedPoints ?? (item.passed ? maxPts : 0);
+                  const currentPts = Math.min(
+                    maxPts,
+                    Math.max(0, Math.round(rawCurrentPts * 10) / 10)
+                  );
 
                   const cardStyle =
                     status === 'correct'
@@ -577,7 +582,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                           </label>
                           <input
                             type="number"
-                            step="0.5"
+                            step="0.1"
                             min="0"
                             max={maxPts}
                             value={currentPts}
@@ -671,7 +676,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
               </label>
               <input
                 type="number"
-                step="0.5"
+                step="0.1"
                 min="0"
                 max="100"
                 required

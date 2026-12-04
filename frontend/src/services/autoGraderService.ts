@@ -24,7 +24,7 @@ export const AUTO_GRADE_STRICTNESS_META: Record<AutoGradeStrictness, AutoGradeSt
     id: 'lenient',
     label: 'Leve',
     description:
-      'Valoriza ao máximo a estrutura SQL e o raciocínio desenvolvido pelo aluno, tolerando pequenos erros de sintaxe.',
+      'Valoriza ao máximo a estrutura SQL e o raciocínio desenvolvido pelo aluno, tolerando pequenos erros de sintaxe e descontando apenas 0,5 pt quando exibir coluna(s) a mais.',
     badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
   },
   normal: {
@@ -427,22 +427,227 @@ function executeSqlScriptIsolated(
 }
 
 /**
+ * Normaliza o valor de uma célula para comparação semântica consistente entre números, strings e NULL.
+ */
+function normalizeCellValue(v: any): string {
+  if (v === null || v === undefined) return 'NULL';
+  if (typeof v === 'number') {
+    return Number.isInteger(v) ? String(v) : Number(v).toFixed(2);
+  }
+  if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v.trim())) {
+    const num = Number(v.trim());
+    return Number.isInteger(num) ? String(num) : num.toFixed(2);
+  }
+  return String(v).trim().toLowerCase();
+}
+
+/**
  * Normaliza um conjunto de linhas para comparação semântica independente de nomes de colunas/aliases menores.
  */
 function normalizeRowsForComparison(rows: Record<string, any>[]): string[] {
   return rows.map((row) => {
-    const vals = Object.values(row).map((v) => {
-      if (v === null || v === undefined) return 'NULL';
-      if (typeof v === 'number') {
-        return Number.isInteger(v) ? String(v) : Number(v).toFixed(2);
-      }
-      if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v.trim())) {
-        const num = Number(v.trim());
-        return Number.isInteger(num) ? String(num) : num.toFixed(2);
-      }
-      return String(v).trim().toLowerCase();
-    });
+    const vals = Object.values(row).map((v) => normalizeCellValue(v));
     return vals.join(' | ');
+  });
+}
+
+interface ExtraColumnProjectionResult {
+  columnIndices: number[];
+  extraColumnCount: number;
+  extraColumnNames: string[];
+  exactOrderMatch: boolean;
+  multisetMatch: boolean;
+}
+
+/**
+ * Verifica se o resultado do aluno contém todas as colunas e valores esperados pelo gabarito,
+ * acrescido apenas de coluna(s) extra(s). Retorna os índices projetados em actualCols caso positivo.
+ */
+function findExpectedColumnProjection(
+  expectedRows: Record<string, any>[],
+  actualRows: Record<string, any>[],
+  expectedCols: string[],
+  actualCols: string[]
+): ExtraColumnProjectionResult | null {
+  const k = expectedCols.length;
+  const m = actualCols.length;
+  if (k === 0 || m <= k) return null;
+  if (expectedRows.length === 0 || actualRows.length !== expectedRows.length) return null;
+
+  const expMatrix = expectedRows.map((row) =>
+    expectedCols.map((c) => normalizeCellValue(row[c]))
+  );
+  const actMatrix = actualRows.map((row) =>
+    actualCols.map((c) => normalizeCellValue(row[c]))
+  );
+
+  // Pré-computa assinaturas ordenadas de multiconjunto por coluna para podar rapidamente candidatos incompatíveis
+  const expColSignatures: string[] = [];
+  for (let j = 0; j < k; j++) {
+    expColSignatures.push(
+      expMatrix.map((r) => r[j]).sort().join('\x01')
+    );
+  }
+  const actColSignatures: string[] = [];
+  for (let c = 0; c < m; c++) {
+    actColSignatures.push(
+      actMatrix.map((r) => r[c]).sort().join('\x01')
+    );
+  }
+
+  const candidatesPerExpCol: number[][] = [];
+  for (let j = 0; j < k; j++) {
+    const expNameLower = (expectedCols[j] || '').trim().toLowerCase();
+    const sig = expColSignatures[j];
+    const matching = [];
+    for (let c = 0; c < m; c++) {
+      if (actColSignatures[c] === sig) {
+        matching.push(c);
+      }
+    }
+    if (matching.length === 0) return null;
+    // Prioriza coluna com o mesmo nome case-insensitive
+    matching.sort((a, b) => {
+      const aMatch = (actualCols[a] || '').trim().toLowerCase() === expNameLower ? 0 : 1;
+      const bMatch = (actualCols[b] || '').trim().toLowerCase() === expNameLower ? 0 : 1;
+      return aMatch - bMatch || a - b;
+    });
+    candidatesPerExpCol.push(matching);
+  }
+
+  // Ordena pelas colunas mais restritas primeiro para reduzir ramificações do backtracking
+  const evalOrder = Array.from({ length: k }, (_, idx) => idx).sort(
+    (a, b) => candidatesPerExpCol[a].length - candidatesPerExpCol[b].length
+  );
+
+  const assignment = new Array<number>(k).fill(-1);
+  const usedActCols = new Set<number>();
+  let steps = 0;
+  const MAX_STEPS = 300;
+  let bestResult: ExtraColumnProjectionResult | null = null;
+
+  const verifyAssignment = (): ExtraColumnProjectionResult | null => {
+    const expStrs = expMatrix.map((r) => r.join(' | '));
+    const projStrs = actMatrix.map((r) => assignment.map((cIdx) => r[cIdx]).join(' | '));
+
+    const exactOrderMatch = expStrs.every((v, idx) => v === projStrs[idx]);
+    let multisetMatch = exactOrderMatch;
+    if (!multisetMatch) {
+      const sortedExp = [...expStrs].sort();
+      const sortedProj = [...projStrs].sort();
+      multisetMatch = sortedExp.every((v, idx) => v === sortedProj[idx]);
+    }
+    if (!multisetMatch) return null;
+
+    const assignedSet = new Set(assignment);
+    const extraColumnNames = actualCols.filter((_, cIdx) => !assignedSet.has(cIdx));
+    return {
+      columnIndices: [...assignment],
+      extraColumnCount: m - k,
+      extraColumnNames,
+      exactOrderMatch,
+      multisetMatch: true,
+    };
+  };
+
+  const backtrack = (pos: number): boolean => {
+    if (++steps > MAX_STEPS) return false;
+    if (pos === k) {
+      const verified = verifyAssignment();
+      if (verified) {
+        bestResult = verified;
+        // Se manteve inclusive a ordem exata das linhas, pode parar imediatamente
+        if (verified.exactOrderMatch) return true;
+      }
+      return false;
+    }
+
+    const expColIdx = evalOrder[pos];
+    for (const candColIdx of candidatesPerExpCol[expColIdx]) {
+      if (usedActCols.has(candColIdx)) continue;
+      usedActCols.add(candColIdx);
+      assignment[expColIdx] = candColIdx;
+      const done = backtrack(pos + 1);
+      usedActCols.delete(candColIdx);
+      if (done) return true;
+      if (steps > MAX_STEPS) return false;
+    }
+    return false;
+  };
+
+  backtrack(0);
+  return bestResult;
+}
+
+/**
+ * Infere um mapeamento de colunas esperadas -> colunas do aluno quando há colunas extras
+ * combinadas com outro erro (ex.: WHERE ou ORDER BY diferente), permitindo medir a sobreposição
+ * real das linhas sem zerar por conta das colunas excedentes.
+ */
+function inferColumnMappingForPartialOverlap(
+  expectedRows: Record<string, any>[],
+  actualRows: Record<string, any>[],
+  expectedCols: string[],
+  actualCols: string[]
+): number[] | null {
+  const k = expectedCols.length;
+  const m = actualCols.length;
+  if (k === 0 || m <= k) return null;
+  if (expectedRows.length === 0 || actualRows.length === 0) return null;
+
+  const used = new Set<number>();
+  const mapping = new Array<number>(k).fill(-1);
+
+  for (let j = 0; j < k; j++) {
+    const expNameLower = (expectedCols[j] || '').trim().toLowerCase();
+    const exactIdx = actualCols.findIndex(
+      (c, idx) => !used.has(idx) && (c || '').trim().toLowerCase() === expNameLower
+    );
+    if (exactIdx !== -1) {
+      used.add(exactIdx);
+      mapping[j] = exactIdx;
+      continue;
+    }
+
+    // Fallback por sobreposição de valores da coluna
+    const expVals = new Set(expectedRows.map((r) => normalizeCellValue(r[expectedCols[j]])));
+    let bestIdx = -1;
+    let bestRatio = 0;
+    for (let c = 0; c < m; c++) {
+      if (used.has(c)) continue;
+      const actVals = actualRows.map((r) => normalizeCellValue(r[actualCols[c]]));
+      let hits = 0;
+      actVals.forEach((v) => {
+        if (expVals.has(v)) hits++;
+      });
+      const ratio = hits / Math.max(expVals.size, actVals.length, 1);
+      if (ratio > bestRatio) {
+        bestRatio = ratio;
+        bestIdx = c;
+      }
+    }
+    if (bestIdx === -1 || bestRatio < 0.5) return null;
+    used.add(bestIdx);
+    mapping[j] = bestIdx;
+  }
+
+  return mapping;
+}
+
+/**
+ * Projeta um conjunto de linhas do aluno mantendo apenas as colunas mapeadas na ordem do gabarito.
+ */
+function projectRowsByColumnIndices(
+  rows: Record<string, any>[],
+  cols: string[],
+  indices: number[]
+): Record<string, any>[] {
+  return rows.map((row) => {
+    const projected: Record<string, any> = {};
+    indices.forEach((cIdx, pos) => {
+      projected[`c_${pos}`] = row[cols[cIdx]];
+    });
+    return projected;
   });
 }
 
@@ -671,6 +876,57 @@ function evaluateQuestionProportional(
   // Avaliação parcial proporcional por pedaços corretos conforme critério
   const expFeat = extractSqlFeatures(exp.statement);
   const actFeat = extractSqlFeatures(act.statement);
+
+  // Regra especial do Modo Leve: se o aluno atendeu ao que o enunciado pediu (mesmas linhas, valores
+  // e ordenação quando exigida), porém exibiu coluna(s) a mais, desconta apenas 0,5 ponto na questão.
+  const hasExtraColumns =
+    strictness === 'lenient' &&
+    !exp.error &&
+    !act.error &&
+    exp.columns.length > 0 &&
+    act.columns.length > exp.columns.length;
+
+  const extraColProj = hasExtraColumns
+    ? findExpectedColumnProjection(exp.rows, act.rows, exp.columns, act.columns)
+    : null;
+
+  if (hasExtraColumns && extraColProj?.multisetMatch) {
+    const requiresOrderBy = expFeat.clauses.has('ORDER BY');
+    const orderRequirementMet =
+      !requiresOrderBy || (extraColProj.exactOrderMatch && actFeat.clauses.has('ORDER BY'));
+
+    if (orderRequirementMet) {
+      const earnedPoints = roundPoints(Math.max(0, maxPoints - 0.5));
+      const previewExtraNames = extraColProj.extraColumnNames.slice(0, 3).join(', ');
+      const extraColsSuffix = previewExtraNames
+        ? ` (${previewExtraNames}${extraColProj.extraColumnNames.length > 3 ? ', ...' : ''})`
+        : '';
+
+      return {
+        label,
+        passed: false,
+        status: earnedPoints > 0 ? 'partial' : 'wrong',
+        maxPoints: roundPoints(maxPoints),
+        earnedPoints,
+        studentSqlClean: act.statement,
+        expectedSqlClean: exp.statement,
+        expectedSummary,
+        actualSummary,
+        breakdown: [
+          '✓ Resultado e lógica compatíveis com o enunciado',
+          `⚠ Critério Leve: exibiu ${extraColProj.extraColumnCount} coluna(s) a mais${extraColsSuffix} (-0,5 pt fixo na questão)`,
+        ],
+      };
+    }
+  }
+
+  // Caso combinado no Modo Leve: colunas a mais + outro erro (ex.: WHERE/ORDER BY/LIMIT) ->
+  // projeta as colunas esperadas para avaliar os demais erros normalmente sem zerar a sobreposição de linhas.
+  const partialColMap = hasExtraColumns
+    ? extraColProj?.columnIndices ??
+      inferColumnMappingForPartialOverlap(exp.rows, act.rows, exp.columns, act.columns)
+    : null;
+
   const breakdown: string[] = [];
   let ratio = 0;
 
@@ -714,15 +970,20 @@ function evaluateQuestionProportional(
   }
 
   if (expFeat.selectItems.size > 0) {
-    const colSim = jaccardSimilarity(expFeat.selectItems, actFeat.selectItems);
-    structureScores.push(colSim);
-    if (colSim >= 0.8) {
+    let colSim = jaccardSimilarity(expFeat.selectItems, actFeat.selectItems);
+    if (partialColMap && colSim < 0.85) {
+      colSim = 0.85;
+      breakdown.push(
+        `⚠ Exibiu ${act.columns.length - exp.columns.length} coluna(s) a mais (colunas esperadas presentes)`
+      );
+    } else if (colSim >= 0.8) {
       breakdown.push('✓ Colunas/expressões projetadas compatíveis');
     } else if (colSim > 0) {
       breakdown.push(`⚠ Colunas/expressões parcialmente compatíveis (${Math.round(colSim * 100)}%)`);
     } else {
       breakdown.push('✗ Colunas projetadas diferem do gabarito');
     }
+    structureScores.push(colSim);
   }
 
   if (expFeat.joinCount > 0) {
@@ -780,7 +1041,10 @@ function evaluateQuestionProportional(
         : 1 - Math.abs(expCols - actCols) / Math.max(expCols, actCols, 1);
     ratio += weights.cols * Math.max(0, colCountScore);
 
-    const overlap = multisetRowOverlapRatio(exp.rows, act.rows);
+    const rowsForOverlap = partialColMap
+      ? projectRowsByColumnIndices(act.rows, act.columns, partialColMap)
+      : act.rows;
+    const overlap = multisetRowOverlapRatio(exp.rows, rowsForOverlap);
     ratio += weights.rows * overlap.ratio;
     if (overlap.matchedCount > 0) {
       breakdown.push(
@@ -806,7 +1070,14 @@ function evaluateQuestionProportional(
   }
 
   const clampedRatio = Math.min(weights.maxPartial, Math.max(0, ratio));
-  const earnedPoints = roundPoints(maxPoints * clampedRatio);
+  let earnedPoints = roundPoints(maxPoints * clampedRatio);
+  // Se houve colunas extras combinadas com outro erro no Modo Leve, nunca ultrapassa o teto de caso puro (maxPoints - 0,5)
+  if (hasExtraColumns && maxPoints >= 1) {
+    const combinedCap = roundPoints(Math.max(0, maxPoints - 0.6));
+    if (earnedPoints > combinedCap) {
+      earnedPoints = combinedCap;
+    }
+  }
 
   return {
     label,
@@ -988,7 +1259,15 @@ function computeStatementAffinity(
   }
 
   if (!exp.error && !cand.error) {
-    score += multisetRowOverlapRatio(exp.rows, cand.rows).ratio * 1.3;
+    const directOverlap = multisetRowOverlapRatio(exp.rows, cand.rows).ratio;
+    if (directOverlap > 0) {
+      score += directOverlap * 1.3;
+    } else if (cand.columns.length > exp.columns.length) {
+      const proj = findExpectedColumnProjection(exp.rows, cand.rows, exp.columns, cand.columns);
+      if (proj?.multisetMatch) {
+        score += 1.1;
+      }
+    }
   }
 
   return score;

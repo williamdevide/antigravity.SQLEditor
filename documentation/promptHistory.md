@@ -4988,3 +4988,26 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
 1. Atualizado `APP_VERSION` para `'4.3.1'` em `frontend/src/config/version.ts`, `"version": "4.3.1"` em `frontend/package.json` e `frontend/package-lock.json`, e badge `Version-v4.3.1` em `README.md`.
 2. Adicionada entrada `v4.3.1` (`04/12/2026`) no topo de `CHANGELOG_HISTORY` em `frontend/src/components/LandingPageView.tsx` consolidando Modo Correção, Persistência F5, Plágio Dual, Ranking e Gestão Docente.
 3. Executada bateria de testes (`test:quality`), build (`tsc -b && vite build`) e envio para o repositório remoto GitHub (`origin main`).
+
+---
+
+### Prompt 80
+> `/agente-orquestrador /grill-me /goal quando edito uma correção, só esta permitindo colocar notas de 0,5 em 0,5 pts, mas a auto-correção deu notas de 0,1 em 0,1, dai não me permite salvar. libere que eu prencha notas de 0,1 em 0,1`
+
+**Ações Executadas:**
+1. Atualizado `step="0.5"` para `step="0.1"` nos inputs de pontuação por questão e **Nota Final** em `ExamGradingModal.tsx` e no input de nota em `StudentMonitorModal.tsx`, normalizando `currentPts`, `maxPts` e `numericGrade` para 1 casa decimal para evitar bloqueio de validação nativa HTML5 ao salvar notas automáticas de `0,1` em `0,1`.
+2. Adicionado teste `20.4` em `frontend/scripts/runQualityTests.mjs` e validado com `npm --prefix frontend run test:quality` + `npm --prefix frontend run build`.
+
+---
+
+### Prompt 81
+> `/agente-orquestrador /grill-me /goal na correção automatica se o aluno fez o que pede o enunciado, mas exibiu coluna(s) a mais, tire só 0,5 pontos no modo leve referente a esse erro, os outros erros continua analisando igual`
+
+**Decisões `/grill-me` aprovadas:**
+- **Desconto fixo de `0,5 pt` na questão:** Independentemente de o aluno exibir 1 ou várias colunas extras (ex.: `SELECT *`), quando o conjunto de linhas e a ordenação exigida baterem com o gabarito, desconta apenas `0,5 pt` no **Modo Leve**.
+- **Análise preservada para outros erros:** Se houver outro erro junto (ex.: `WHERE`, `JOIN`, `ORDER BY` faltando/errado), a regra pura de `-0,5 pt` não se aplica; porém o motor projeta as colunas esperadas para que os demais critérios e sobreposição de linhas sejam avaliados normalmente sem penalização dupla pelas colunas extras.
+
+**Ações Executadas:**
+1. Implementados em `frontend/src/services/autoGraderService.ts`: `normalizeCellValue`, `findExpectedColumnProjection`, `inferColumnMappingForPartialOverlap` e `projectRowsByColumnIndices`, integrados em `evaluateQuestionProportional` e `computeStatementAffinity` para `strictness === 'lenient'`.
+2. Adicionado teste `20.5` em `frontend/scripts/runQualityTests.mjs` validando coluna única extra, múltiplas colunas (`SELECT *`), combinação com erro de `WHERE`/`ORDER BY` e preservação inalterada dos modos `normal` e `strict`.
+3. Validado com `npm --prefix frontend run test:quality` (**73/73 aprovados**) e `npm --prefix frontend run build`.

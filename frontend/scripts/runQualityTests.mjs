@@ -2312,6 +2312,95 @@ await runTest('20.3 Imutabilidade de entrega no frontend (isImmutableCorrectionT
   assert.ok(bannerSrc.includes('Modo Correção Ativo') && bannerSrc.includes('Sair do Modo Correção'));
 });
 
+await runTest('20.4 Edição de correção aceita passos decimais de 0.1 em 0.1 (sem trava de 0.5)', () => {
+  const gradingSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/ExamGradingModal.tsx'),
+    'utf8'
+  );
+  const monitorSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/StudentMonitorModal.tsx'),
+    'utf8'
+  );
+
+  assert.equal(gradingSrc.includes('step="0.5"'), false);
+  assert.equal(monitorSrc.includes('step="0.5"'), false);
+  assert.ok((gradingSrc.match(/step="0\.1"/g) || []).length >= 2);
+  assert.ok(monitorSrc.includes('step="0.1"'));
+});
+
+await runTest('20.5 Modo Leve desconta exatamente 0,5 pt quando aluno exibe coluna(s) a mais e analisa outros erros normalmente', () => {
+  const setupSql = `
+    CREATE DATABASE empresa_extra_test;
+    USE empresa_extra_test;
+    CREATE TABLE funcionarios (id INT, nome VARCHAR(50), cargo VARCHAR(50), salario DECIMAL(10,2), dept_id INT);
+    INSERT INTO funcionarios VALUES (1, 'Ana', 'Dev', 5000, 10), (2, 'Bruno', 'QA', 4200, 10), (3, 'Carla', 'PM', 6500, 20);
+  `;
+  const answerKeySql = `
+    USE empresa_extra_test;
+    -- 1. Liste nome e salario dos funcionarios do dept 10 ordenados por nome
+    SELECT nome, salario FROM funcionarios WHERE dept_id = 10 ORDER BY nome ASC;
+    -- 2. Liste todos os cargos e salarios
+    SELECT cargo, salario FROM funcionarios;
+  `;
+
+  // Caso A: aluno acertou WHERE e ORDER BY na Q1 com 1 coluna extra (id) e usou SELECT * na Q2 (múltiplas colunas extras)
+  const studentExtraOnly = `
+    -- 1.
+    SELECT id, nome, salario FROM funcionarios WHERE dept_id = 10 ORDER BY nome ASC;
+    -- 2.
+    SELECT * FROM funcionarios;
+  `;
+  const lenientExtraOnly = autoGrader.autoGradeStudentSubmission({
+    studentSql: studentExtraOnly,
+    answerKeySql,
+    setupDatabaseScripts: [setupSql],
+    strictness: 'lenient',
+  });
+  assert.equal(lenientExtraOnly.items.length, 2);
+  assert.equal(lenientExtraOnly.items[0].maxPoints, 50);
+  assert.equal(lenientExtraOnly.items[0].earnedPoints, 49.5);
+  assert.equal(lenientExtraOnly.items[0].status, 'partial');
+  assert.ok((lenientExtraOnly.items[0].breakdown || []).some((b) => b.includes('-0,5 pt')));
+  assert.equal(lenientExtraOnly.items[1].earnedPoints, 49.5);
+  assert.equal(lenientExtraOnly.score, 99);
+
+  // Caso B: aluno exibiu coluna(s) a mais MAS também errou WHERE (faltou filtro) na Q1 e faltou ORDER BY
+  const studentCombinedError = `
+    -- 1.
+    SELECT * FROM funcionarios;
+    -- 2.
+    SELECT cargo, salario FROM funcionarios;
+  `;
+  const lenientCombined = autoGrader.autoGradeStudentSubmission({
+    studentSql: studentCombinedError,
+    answerKeySql,
+    setupDatabaseScripts: [setupSql],
+    strictness: 'lenient',
+  });
+  // Q1 não deve ganhar 49.5 porque errou WHERE e ORDER BY além das colunas extras
+  assert.ok(lenientCombined.items[0].earnedPoints < 49.5);
+  assert.ok((lenientCombined.items[0].breakdown || []).some((b) => b.includes('Faltou cláusula WHERE')));
+  assert.ok((lenientCombined.items[0].breakdown || []).some((b) => b.includes('Faltou cláusula ORDER BY')));
+  // Q2 acertou exato -> 50
+  assert.equal(lenientCombined.items[1].earnedPoints, 50);
+
+  // Caso C: Modos Normal e Rigoroso NÃO aplicam o bônus de -0,5 pt para SELECT *
+  const normalExtra = autoGrader.autoGradeStudentSubmission({
+    studentSql: studentExtraOnly,
+    answerKeySql,
+    setupDatabaseScripts: [setupSql],
+    strictness: 'normal',
+  });
+  const strictExtra = autoGrader.autoGradeStudentSubmission({
+    studentSql: studentExtraOnly,
+    answerKeySql,
+    setupDatabaseScripts: [setupSql],
+    strictness: 'strict',
+  });
+  assert.ok(normalExtra.items[0].earnedPoints < 49.5);
+  assert.ok(strictExtra.items[0].earnedPoints < 49.5);
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);
