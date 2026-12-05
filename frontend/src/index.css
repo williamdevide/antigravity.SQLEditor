@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(html:not(.light):not(.beige), html:not(.light):not(.beige) *));
 
 :root {
   /* Fontes */
@@ -514,6 +515,16 @@ html.beige .teacher-theme-scope :is(.text-purple-200, .text-purple-300, .text-pu
   color: #6B21A8 !important;
 }
 
+html.light .teacher-theme-scope :is(.text-indigo-200, .text-indigo-300, .text-indigo-400),
+html.beige .teacher-theme-scope :is(.text-indigo-200, .text-indigo-300, .text-indigo-400) {
+  color: #3730A3 !important;
+}
+
+html.light .teacher-theme-scope :is(.text-slate-300, .text-slate-400),
+html.beige .teacher-theme-scope :is(.text-slate-300, .text-slate-400) {
+  color: #334155 !important;
+}
+
 html.light .teacher-theme-scope :is(.text-emerald-200, .text-emerald-300, .text-emerald-400, .text-emerald-500),
 html.beige .teacher-theme-scope :is(.text-emerald-200, .text-emerald-300, .text-emerald-400, .text-emerald-500) {
   color: #065F46 !important;
@@ -560,6 +571,15 @@ html.light .teacher-theme-scope :is([class*="bg-purple-500/1"], [class*="bg-purp
 html.beige .teacher-theme-scope :is([class*="bg-purple-500/1"], [class*="bg-purple-500/2"], [class*="bg-purple-600/1"], [class*="bg-purple-600/2"]) {
   background-color: #EBE0FA !important;
   border-color: rgba(107, 33, 168, 0.46) !important;
+}
+
+html.light .teacher-theme-scope :is([class*="bg-indigo-500/1"], [class*="bg-indigo-500/2"], [class*="bg-indigo-600/1"], [class*="bg-indigo-600/2"]) {
+  background-color: #E0E7FF !important;
+  border-color: rgba(55, 48, 163, 0.42) !important;
+}
+html.beige .teacher-theme-scope :is([class*="bg-indigo-500/1"], [class*="bg-indigo-500/2"], [class*="bg-indigo-600/1"], [class*="bg-indigo-600/2"]) {
+  background-color: #DDE4FA !important;
+  border-color: rgba(55, 48, 163, 0.46) !important;
 }
 
 html.light .teacher-theme-scope [class*="bg-emerald-950"] {
@@ -622,12 +642,12 @@ html.beige .teacher-theme-scope :is([class*="bg-rose-500/1"], [class*="bg-rose-5
   border-color: rgba(159, 18, 57, 0.52) !important;
 }
 
-html.light .teacher-theme-scope :is([class*="bg-zinc-500/1"], [class*="bg-zinc-500/2"]) {
+html.light .teacher-theme-scope :is([class*="bg-zinc-500/1"], [class*="bg-zinc-500/2"], [class*="bg-slate-500/1"]) {
   background-color: #E2E8F0 !important;
   color: #334155 !important;
-  border-color: rgba(71, 85, 105, 0.32) !important;
+  border-color: rgba(71, 85, 105, 0.35) !important;
 }
-html.beige .teacher-theme-scope :is([class*="bg-zinc-500/1"], [class*="bg-zinc-500/2"]) {
+html.beige .teacher-theme-scope :is([class*="bg-zinc-500/1"], [class*="bg-zinc-500/2"], [class*="bg-slate-500/1"]) {
   background-color: #E2D7CC !important;
   color: #3F3733 !important;
   border-color: rgba(95, 82, 76, 0.35) !important;
@@ -656,6 +676,12 @@ html.beige .teacher-theme-scope .bg-purple-600:not([class*="bg-purple-600/"]) {
   background-color: #6D28D9 !important;
   color: #FFFFFF !important;
   border-color: #5B21B6 !important;
+}
+html.light .teacher-theme-scope .bg-indigo-600:not([class*="bg-indigo-600/"]),
+html.beige .teacher-theme-scope .bg-indigo-600:not([class*="bg-indigo-600/"]) {
+  background-color: #4338CA !important;
+  color: #FFFFFF !important;
+  border-color: #3730A3 !important;
 }
 html.light .teacher-theme-scope .bg-purple-600:not([class*="bg-purple-600/"]):hover,
 html.beige .teacher-theme-scope .bg-purple-600:not([class*="bg-purple-600/"]):hover {

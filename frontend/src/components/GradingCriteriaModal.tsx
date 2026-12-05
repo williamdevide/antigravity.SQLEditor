@@ -37,18 +37,18 @@ const PROFILE_BADGE_META: Record<
 > = {
   lenient: {
     title: 'Leve',
-    activeClass: 'bg-emerald-600 text-white border-emerald-500 shadow-lg',
-    pillClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+    activeClass: 'bg-sky-600 text-white border-sky-500 shadow',
+    pillClass: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
   },
   normal: {
     title: 'Normal',
-    activeClass: 'bg-indigo-600 text-white border-indigo-500 shadow-lg',
-    pillClass: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
+    activeClass: 'bg-purple-600 text-white border-purple-500 shadow',
+    pillClass: 'bg-purple-500/15 text-purple-300 border-purple-500/35',
   },
   strict: {
     title: 'Rigoroso',
-    activeClass: 'bg-rose-600 text-white border-rose-500 shadow-lg',
-    pillClass: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
+    activeClass: 'bg-rose-600 text-white border-rose-500 shadow',
+    pillClass: 'bg-rose-500/15 text-rose-300 border-rose-500/35',
   },
 };
 
@@ -137,12 +137,12 @@ export const GradingCriteriaModal: React.FC<GradingCriteriaModalProps> = ({
   }, [profile, simWeight]);
 
   return (
-    <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-6">
-      <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-3xl w-full max-w-5xl max-h-[92vh] overflow-hidden shadow-2xl flex flex-col animate-fadeIn">
+    <div className="teacher-theme-scope fixed inset-0 z-[130] flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-6">
+      <div className="bg-[var(--bg-surface)] border border-purple-500/35 rounded-3xl w-full max-w-5xl max-h-[92vh] overflow-hidden shadow-2xl flex flex-col animate-fadeIn">
         {/* Cabeçalho */}
-        <div className="px-6 py-4 border-b border-[var(--border-color)] bg-gradient-to-r from-sky-500/10 via-indigo-500/10 to-transparent flex items-center justify-between gap-3 shrink-0">
+        <div className="px-6 py-4 border-b border-[var(--border-color)] bg-gradient-to-r from-purple-500/10 via-sky-500/10 to-transparent flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="p-2.5 rounded-2xl bg-sky-500/20 text-sky-600 dark:text-sky-300 border border-sky-500/30 shrink-0">
+            <div className="p-2.5 rounded-2xl bg-sky-500/15 text-sky-300 border border-sky-500/35 shrink-0">
               <span className="material-symbols-outlined text-[24px]">rule</span>
             </div>
             <div className="min-w-0">
@@ -150,11 +150,11 @@ export const GradingCriteriaModal: React.FC<GradingCriteriaModalProps> = ({
                 <h3 className="text-base sm:text-lg font-extrabold text-[var(--text-primary)] tracking-tight">
                   Critérios e Pedágios de Correção Automática
                 </h3>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35">
                   Configurado pelo Administrador (Somente Leitura)
                 </span>
               </div>
-              <p className="text-[11px] sm:text-xs text-[var(--text-secondary)]">
+              <p className="text-[11px] sm:text-xs text-[var(--text-secondary)] mt-0.5">
                 Modelo dedutivo transparente: toda questão inicia com 100% do seu peso (Total da Prova ÷ Nº de Questões) e subtrai os pedágios abaixo conforme o perfil aplicado.
               </p>
             </div>
@@ -172,87 +172,96 @@ export const GradingCriteriaModal: React.FC<GradingCriteriaModalProps> = ({
 
         {/* Corpo rolável */}
         <div className="p-5 sm:p-6 overflow-y-auto custom-scrollbar space-y-5 flex-1">
-          {/* Seletor de Perfil e Simulador de Peso */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-[var(--bg-primary)]/50 border border-[var(--border-color)] rounded-2xl p-3.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-bold text-[var(--text-secondary)] mr-1">
+          {/* Barra Superior: Seletor de Nível em linha única + Simulador de Peso */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-[var(--bg-primary)]/60 border border-[var(--border-color)] rounded-2xl p-3.5">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 shrink-0">
+              <span className="text-[11px] font-bold text-[var(--text-secondary)] whitespace-nowrap">
                 Nível da Correção:
               </span>
-              {(['lenient', 'normal', 'strict'] as AutoGradeStrictness[]).map((level) => {
-                const badge = PROFILE_BADGE_META[level];
-                const isSelected = selectedLevel === level;
-                return (
-                  <button
-                    key={level}
-                    type="button"
-                    onClick={() => setSelectedLevel(level)}
-                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                      isSelected
-                        ? badge.activeClass
-                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {badge.title}
-                  </button>
-                );
-              })}
+              <div className="inline-flex flex-nowrap items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-1 gap-1 shrink-0">
+                {(['lenient', 'normal', 'strict'] as AutoGradeStrictness[]).map((level) => {
+                  const badge = PROFILE_BADGE_META[level];
+                  const isSelected = selectedLevel === level;
+                  return (
+                    <button
+                      key={level}
+                      type="button"
+                      onClick={() => setSelectedLevel(level)}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold border whitespace-nowrap transition-all cursor-pointer ${
+                        isSelected
+                          ? badge.activeClass
+                          : 'bg-transparent border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {badge.title}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="text-[11px] font-bold text-[var(--text-secondary)] whitespace-nowrap">
                 Total da prova:
               </span>
-              <div className="flex flex-wrap items-center gap-1">
+              <div className="inline-flex flex-nowrap items-center gap-1 shrink-0">
                 {PRESET_EXAM_TOTALS.map((totalVal) => (
                   <button
                     key={totalVal}
                     type="button"
                     onClick={() => setSimExamMaxScore(totalVal)}
-                    className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold border cursor-pointer transition-all ${
+                    className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold border whitespace-nowrap cursor-pointer transition-all ${
                       Math.abs(simExamMaxScore - totalVal) < 0.01
-                        ? 'bg-sky-500/20 border-sky-500/40 text-sky-700 dark:text-sky-300'
-                        : 'bg-[var(--bg-surface)] border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        ? 'bg-sky-600 border-sky-500 text-white shadow-sm'
+                        : 'bg-[var(--bg-surface)] border-[var(--border-color)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     {totalVal} pts
                   </button>
                 ))}
               </div>
-              <span className="text-[11px] text-[var(--text-secondary)]">÷</span>
-              <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+              <span className="text-[11px] font-bold text-[var(--text-secondary)]">÷</span>
+              <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] whitespace-nowrap shrink-0">
                 <input
                   type="number"
                   min={1}
                   max={100}
                   value={simTotalQuestions}
                   onChange={(e) => setSimTotalQuestions(Math.max(1, Number(e.target.value) || 1))}
-                  className="w-14 px-2 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-[11px] font-mono text-[var(--text-primary)] text-center"
+                  className="w-12 px-1.5 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-[11px] font-mono font-bold text-[var(--text-primary)] text-center"
                 />
                 <span>questões</span>
               </label>
-              <span className="px-2.5 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-700 dark:text-indigo-300 font-mono text-[11px] font-bold">
+              <span className="px-2.5 py-1 rounded-lg bg-purple-500/15 border border-purple-500/35 text-purple-300 font-mono text-[11px] font-bold whitespace-nowrap shrink-0">
                 = {formatScorePoints(simWeight)} pts/questão
               </span>
             </div>
           </div>
 
           {/* Descrição do Perfil Ativo */}
-          <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-primary)]/40 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-primary)]/50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="space-y-0.5">
-              <span className="text-xs font-bold text-[var(--text-primary)] block">
-                Perfil {PROFILE_BADGE_META[selectedLevel].title}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-extrabold text-[var(--text-primary)]">
+                  Perfil {PROFILE_BADGE_META[selectedLevel].title}
+                </span>
+                <span
+                  className={`px-2 py-0.2 rounded-full text-[10px] font-bold border ${PROFILE_BADGE_META[selectedLevel].pillClass}`}
+                >
+                  Ativo na visualização
+                </span>
+              </div>
               <p className="text-xs text-[var(--text-secondary)]">{profile.description}</p>
             </div>
-            <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
-              Valor máximo da questão: {formatScorePoints(simWeight)} pts (100%)
+            <div className="text-[11px] font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-500/35 px-3 py-1 rounded-xl whitespace-nowrap shrink-0">
+              Valor máximo: {formatScorePoints(simWeight)} pts (100%)
             </div>
           </div>
 
           {/* Tabela de Regras & Pedágios */}
           <div className="space-y-2.5">
             <h4 className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-              <span className="material-symbols-outlined text-[16px] text-sky-500">
+              <span className="material-symbols-outlined text-[16px] text-sky-400">
                 fact_check
               </span>
               <span>
@@ -270,8 +279,8 @@ export const GradingCriteriaModal: React.FC<GradingCriteriaModalProps> = ({
                     key={rule.id}
                     className={`rounded-2xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                       isDisabled
-                        ? 'border-[var(--border-color)] bg-[var(--bg-primary)]/20 opacity-65'
-                        : 'border-[var(--border-color)] bg-[var(--bg-surface)]'
+                        ? 'border-[var(--border-color)] bg-[var(--bg-primary)]/35 opacity-70'
+                        : 'border-[var(--border-color)] bg-[var(--bg-primary)]/45'
                     }`}
                   >
                     <div className="space-y-1 flex-1 min-w-0">
@@ -280,21 +289,21 @@ export const GradingCriteriaModal: React.FC<GradingCriteriaModalProps> = ({
                           {catalog.label}
                         </span>
                         {isDisabled ? (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-500/15 text-slate-600 dark:text-slate-300 border border-slate-500/30">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-zinc-500/15 text-[var(--text-secondary)] border border-[var(--border-color)]">
                             Desativado (Sem desconto)
                           </span>
                         ) : (
                           <>
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 font-mono">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/15 text-sky-300 border border-sky-500/35 font-mono">
                               Peso: {formatPenaltyPercent(rule.weightPercent)}
                             </span>
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/15 text-purple-300 border border-purple-500/35">
                               {modeLabel}
                             </span>
                             {rule.countingMode !== 'unique' &&
                               typeof rule.maxDeductionPercent === 'number' &&
                               rule.maxDeductionPercent > 0 && (
-                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-mono">
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35 font-mono">
                                   Teto: {formatPenaltyPercent(rule.maxDeductionPercent)}
                                 </span>
                               )}
@@ -307,32 +316,32 @@ export const GradingCriteriaModal: React.FC<GradingCriteriaModalProps> = ({
                     </div>
 
                     <div className="shrink-0 sm:text-right">
-                      <span className="block text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      <span className="block text-[9.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
                         Pedágio nesta questão
                       </span>
                       {isDisabled ? (
-                        <span className="inline-block mt-0.5 px-2.5 py-1 rounded-lg bg-slate-500/10 border border-slate-500/25 text-slate-600 dark:text-slate-300 font-mono text-xs font-bold">
+                        <span className="inline-block mt-0.5 px-2.5 py-1 rounded-lg bg-zinc-500/15 border border-[var(--border-color)] text-[var(--text-secondary)] font-mono text-xs font-bold">
                           0,0 pt (0%)
                         </span>
                       ) : rule.countingMode === 'unique' ? (
-                        <span className="inline-block mt-0.5 px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-700 dark:text-rose-300 font-mono text-xs font-bold">
+                        <span className="inline-block mt-0.5 px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 font-mono text-xs font-bold">
                           -{formatScorePoints(pts1)} pt (-{formatPenaltyPercent(pct1)} fixo)
                         </span>
                       ) : rule.countingMode === 'proportional' ? (
                         <div className="inline-flex flex-col sm:items-end mt-0.5 gap-0.5">
-                          <span className="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-700 dark:text-rose-300 font-mono text-xs font-bold">
+                          <span className="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 font-mono text-xs font-bold">
                             Até -{formatScorePoints(pts1)} pts (-{formatPenaltyPercent(pct1)})
                           </span>
-                          <span className="text-[10px] text-[var(--text-secondary)] font-mono">
+                          <span className="text-[10px] text-[var(--text-secondary)] font-mono font-semibold">
                             50% divergência: -{formatScorePoints(pts3)} pt
                           </span>
                         </div>
                       ) : (
                         <div className="inline-flex flex-col sm:items-end mt-0.5 gap-0.5">
-                          <span className="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-700 dark:text-rose-300 font-mono text-xs font-bold">
+                          <span className="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 font-mono text-xs font-bold">
                             -{formatScorePoints(pts1)} pt / erro (-{formatPenaltyPercent(pct1)})
                           </span>
-                          <span className="text-[10px] text-amber-700 dark:text-amber-300 font-mono font-semibold">
+                          <span className="text-[10px] text-amber-300 font-mono font-semibold">
                             Ex.: 3 erros = -{formatScorePoints(pts3)} pts (-{formatPenaltyPercent(pct3)})
                           </span>
                         </div>
@@ -346,8 +355,8 @@ export const GradingCriteriaModal: React.FC<GradingCriteriaModalProps> = ({
 
           {/* Regras Especiais & Tetos do Perfil */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-            <div className="p-3.5 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 space-y-1">
-              <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300 block">
+            <div className="p-3.5 rounded-2xl border border-emerald-500/35 bg-emerald-950/15 space-y-1">
+              <span className="text-xs font-bold text-emerald-300 block">
                 ✓ Resultado Exato (100%)
               </span>
               <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
@@ -355,8 +364,8 @@ export const GradingCriteriaModal: React.FC<GradingCriteriaModalProps> = ({
               </p>
             </div>
 
-            <div className="p-3.5 rounded-2xl border border-amber-500/35 bg-amber-500/10 space-y-1">
-              <span className="text-xs font-bold text-amber-700 dark:text-amber-300 block">
+            <div className="p-3.5 rounded-2xl border border-amber-500/35 bg-amber-950/15 space-y-1">
+              <span className="text-xs font-bold text-amber-300 block">
                 ⚠ Teto por Erro de Sintaxe
               </span>
               <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
@@ -366,8 +375,8 @@ export const GradingCriteriaModal: React.FC<GradingCriteriaModalProps> = ({
               </p>
             </div>
 
-            <div className="p-3.5 rounded-2xl border border-rose-500/35 bg-rose-500/10 space-y-1">
-              <span className="text-xs font-bold text-rose-700 dark:text-rose-300 block">
+            <div className="p-3.5 rounded-2xl border border-rose-500/35 bg-rose-950/15 space-y-1">
+              <span className="text-xs font-bold text-rose-300 block">
                 ✗ Trava de Tabela Errada (0 linhas)
               </span>
               <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">

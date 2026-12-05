@@ -2786,6 +2786,29 @@ await runTest('22.2 Configurador Admin de Critérios, UI somente leitura e Pontu
   assert.ok(rulesSrc.includes('match /system_config/{configId}') && rulesSrc.includes('activeExamMaxScore'));
 });
 
+await runTest('22.3 Tema adaptativo em Critérios/Pedágios (sem dark: vs OS, teacher-theme-scope e botões em linha)', () => {
+  const indexCssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/index.css'), 'utf8');
+  const modalSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/GradingCriteriaModal.tsx'),
+    'utf8'
+  );
+  const adminCriteriaSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/AdminGradingCriteriaView.tsx'),
+    'utf8'
+  );
+  const badgesSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/QuestionCriteriaBadges.tsx'),
+    'utf8'
+  );
+
+  assert.ok(indexCssSrc.includes('@custom-variant dark (&:where(html:not(.light):not(.beige)'));
+  assert.ok(indexCssSrc.includes('.text-indigo-200') && indexCssSrc.includes('bg-indigo-500/1'));
+  assert.ok(modalSrc.includes('teacher-theme-scope') && modalSrc.includes('inline-flex flex-nowrap items-center rounded-xl'));
+  assert.equal(modalSrc.includes('dark:text-'), false, 'GradingCriteriaModal não deve depender de dark:text-*');
+  assert.equal(adminCriteriaSrc.includes('dark:text-'), false, 'AdminGradingCriteriaView não deve depender de dark:text-*');
+  assert.equal(badgesSrc.includes('dark:text-'), false, 'QuestionCriteriaBadges não deve depender de dark:text-*');
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

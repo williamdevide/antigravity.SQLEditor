@@ -36,12 +36,12 @@ export const QuestionCriteriaBadges: React.FC<QuestionCriteriaBadgesProps> = ({
           {criteria.map((c, idx) => {
             const chipClasses =
               c.status === 'ok'
-                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                 : c.status === 'partial'
-                ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
                 : c.status === 'bonus'
-                ? 'bg-sky-500/15 border-sky-500/40 text-sky-700 dark:text-sky-300'
-                : 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-300';
+                ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                : 'bg-rose-500/15 border-rose-500/40 text-rose-300';
 
             const prefix =
               c.status === 'ok'
@@ -76,13 +76,13 @@ export const QuestionCriteriaBadges: React.FC<QuestionCriteriaBadgesProps> = ({
                 <span className="font-bold">{prefix}</span>
                 <span>{c.label}</span>
                 {hasDeduction && (
-                  <span className="px-1.5 py-0.2 rounded bg-rose-500/20 border border-rose-500/40 text-rose-700 dark:text-rose-200 font-mono text-[10px] font-bold">
+                  <span className="px-1.5 py-0.2 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 font-mono text-[10px] font-bold">
                     -{fmtPts(c.deductedPoints)}
                     {modeDetail ? ` (${modeDetail})` : ''}
                   </span>
                 )}
                 {c.status === 'bonus' && c.earnedPoints > 0 && (
-                  <span className="px-1.5 py-0.2 rounded bg-sky-500/20 border border-sky-500/40 text-sky-700 dark:text-sky-200 font-mono text-[10px] font-bold">
+                  <span className="px-1.5 py-0.2 rounded bg-sky-500/20 border border-sky-500/40 text-sky-300 font-mono text-[10px] font-bold">
                     +{fmtPts(c.earnedPoints)}
                   </span>
                 )}
@@ -93,7 +93,7 @@ export const QuestionCriteriaBadges: React.FC<QuestionCriteriaBadgesProps> = ({
 
         {totalLost > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-[10.5px]">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/35 text-rose-700 dark:text-rose-300 font-mono font-bold">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/35 text-rose-300 font-mono font-bold">
               Desconto total na questão: -{fmtPts(totalLost)}
             </span>
           </div>
@@ -114,12 +114,12 @@ export const QuestionCriteriaBadges: React.FC<QuestionCriteriaBadgesProps> = ({
               key={bIdx}
               className={`px-2.5 py-1 rounded-lg text-[10.5px] border font-medium ${
                 b.startsWith('✓')
-                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                   : b.startsWith('⚠')
-                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
                   : b.startsWith('+')
-                  ? 'bg-sky-500/15 border-sky-500/40 text-sky-700 dark:text-sky-300'
-                  : 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-300'
+                  ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                  : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
               }`}
             >
               {b}
@@ -130,7 +130,7 @@ export const QuestionCriteriaBadges: React.FC<QuestionCriteriaBadgesProps> = ({
 
       {totalLost > 0 && (
         <div className="flex flex-wrap items-center gap-2 text-[10.5px]">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/35 text-rose-700 dark:text-rose-300 font-mono font-bold">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/35 text-rose-300 font-mono font-bold">
             Desconto total na questão: -{fmtPts(totalLost)}
           </span>
           <span className="text-[10px] text-[var(--text-muted)]">

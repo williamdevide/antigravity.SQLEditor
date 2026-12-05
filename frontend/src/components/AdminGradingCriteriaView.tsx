@@ -43,22 +43,22 @@ const PROFILE_META: Record<
     title: 'Leve',
     subtitle: 'Bonifica esforço e aplica descontos suaves por falhas pontuais',
     icon: 'sentiment_satisfied',
-    activeClass: 'bg-emerald-600 text-white border-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.25)]',
-    badgeClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+    activeClass: 'bg-sky-600 text-white border-sky-500 shadow-[0_0_15px_rgba(2,132,199,0.25)]',
+    badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
   },
   normal: {
     title: 'Normal (Padrão)',
     subtitle: 'Equilíbrio acadêmico entre sintaxe, estrutura SQL e resultado esperado',
     icon: 'balance',
-    activeClass: 'bg-indigo-600 text-white border-indigo-500 shadow-[0_0_15px_rgba(99,102,241,0.25)]',
-    badgeClass: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
+    activeClass: 'bg-purple-600 text-white border-purple-500 shadow-[0_0_15px_rgba(147,51,234,0.25)]',
+    badgeClass: 'bg-purple-500/15 text-purple-300 border-purple-500/35',
   },
   strict: {
     title: 'Rigoroso',
     subtitle: 'Cobrança estrita por ocorrências e precisão técnica do gabarito',
     icon: 'gavel',
     activeClass: 'bg-rose-600 text-white border-rose-500 shadow-[0_0_15px_rgba(244,63,94,0.25)]',
-    badgeClass: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
+    badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/35',
   },
 };
 
@@ -237,14 +237,14 @@ export const AdminGradingCriteriaView: React.FC<AdminGradingCriteriaViewProps> =
       <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-3xl p-5 sm:p-6 shadow-xl flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-2.5">
-            <span className="p-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-500 flex items-center justify-center">
+            <span className="p-2 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center">
               <span className="material-symbols-outlined text-[20px]">tune</span>
             </span>
             <h2 className="text-lg font-extrabold text-[var(--text-primary)] tracking-tight">
               Configuração Global de Critérios e Pedágios de Correção
             </h2>
             {isDirty && (
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35">
                 Alterações não salvas
               </span>
             )}
@@ -283,14 +283,14 @@ export const AdminGradingCriteriaView: React.FC<AdminGradingCriteriaViewProps> =
               type="button"
               onClick={() => setConfirmReset(true)}
               disabled={isLoading || isSaving}
-              className="px-3.5 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+              className="px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/20 text-rose-300 border border-rose-500/35 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
             >
               <span className="material-symbols-outlined text-[16px]">restart_alt</span>
               <span>Restaurar Padrões</span>
             </button>
           ) : (
             <div className="flex items-center gap-1.5 bg-rose-500/15 border border-rose-500/40 rounded-xl px-2.5 py-1.5">
-              <span className="text-[11px] font-bold text-rose-700 dark:text-rose-200">Confirmar?</span>
+              <span className="text-[11px] font-bold text-rose-300">Confirmar?</span>
               <button
                 type="button"
                 onClick={handleReset}
@@ -328,8 +328,8 @@ export const AdminGradingCriteriaView: React.FC<AdminGradingCriteriaViewProps> =
         <div
           className={`px-4 py-3 rounded-2xl border text-xs font-semibold flex items-center gap-2 ${
             statusMessage.type === 'success'
-              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-              : 'bg-rose-500/15 border-rose-500/30 text-rose-700 dark:text-rose-300'
+              ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+              : 'bg-rose-500/15 border-rose-500/35 text-rose-300'
           }`}
         >
           <span className="material-symbols-outlined text-[18px]">
@@ -340,7 +340,7 @@ export const AdminGradingCriteriaView: React.FC<AdminGradingCriteriaViewProps> =
       )}
 
       {/* Seletor dos 3 Níveis de Rigor */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         {(['lenient', 'normal', 'strict'] as AutoGradeStrictness[]).map((level) => {
           const meta = PROFILE_META[level];
           const isSelected = selectedProfile === level;
@@ -391,7 +391,7 @@ export const AdminGradingCriteriaView: React.FC<AdminGradingCriteriaViewProps> =
         <div className="xl:col-span-2 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
-              <span className="material-symbols-outlined text-[18px] text-indigo-500">settings</span>
+              <span className="material-symbols-outlined text-[18px] text-purple-400">settings</span>
               Parâmetros do Nível: {PROFILE_META[selectedProfile].title}
             </h3>
             <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
@@ -469,9 +469,9 @@ export const AdminGradingCriteriaView: React.FC<AdminGradingCriteriaViewProps> =
         </div>
 
         {/* Simulador Prático em Tempo Real */}
-        <div className="bg-[var(--bg-surface)] border border-indigo-500/30 rounded-2xl p-5 space-y-3">
+        <div className="bg-[var(--bg-surface)] border border-purple-500/30 rounded-2xl p-5 space-y-3">
           <div className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-[18px] text-indigo-500">calculate</span>
+            <span className="material-symbols-outlined text-[18px] text-purple-400">calculate</span>
             <h3 className="text-sm font-bold text-[var(--text-primary)]">
               Simulador de Pedágios
             </h3>
@@ -509,11 +509,11 @@ export const AdminGradingCriteriaView: React.FC<AdminGradingCriteriaViewProps> =
               />
             </div>
           </div>
-          <div className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/25 flex items-center justify-between">
+          <div className="p-3 rounded-xl bg-purple-500/15 border border-purple-500/35 flex items-center justify-between">
             <span className="text-xs font-semibold text-[var(--text-primary)]">
               Valor de cada questão:
             </span>
-            <span className="text-sm font-extrabold font-mono text-indigo-600 dark:text-indigo-300">
+            <span className="text-sm font-extrabold font-mono text-purple-300">
               {formatScorePoints(simQuestionWeight)} pts
             </span>
           </div>
@@ -687,7 +687,7 @@ export const AdminGradingCriteriaView: React.FC<AdminGradingCriteriaViewProps> =
                         ) : (
                           <div className="text-[11px] font-mono text-[var(--text-primary)]">
                             1x: -{formatPenaltyPercent(pct1)} (-{formatScorePoints(pts1)} pt)
-                            <div className="text-[10px] text-amber-600 dark:text-amber-300 font-semibold">
+                            <div className="text-[10px] text-amber-300 font-semibold">
                               3x: -{formatPenaltyPercent(pct3)} (-{formatScorePoints(pts3)} pts)
                             </div>
                           </div>

@@ -5061,3 +5061,18 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Atualizadas todas as telas de correção, revisão discente, relatórios gráficos/PDF e abertura de avaliação para consumir `maxScore` dinâmico e exibir os critérios do Administrador em modo somente leitura.
 4. **Validação (`runQualityTests.mjs`):**
    - Atualizado teste `21.4` e adicionada Seção 22 (`22.1`–`22.2`): validados `npm --prefix frontend run test:quality` (**79/79 aprovados**) e `npm --prefix frontend run build`.
+
+---
+
+### Prompt 84
+> `/agente-orquestrador /grill-me /goal adeque as cores dos objetos ao que estamos usando nas outras telas, está ruim de ler. deixe os botões leve, normal e rigoroso um ao lado do outro`
+
+**Decisões `/grill-me` aplicadas:**
+- **Causa raiz corrigida:** O Tailwind v4 compilava classes `dark:text-*-300` seguindo o modo escuro do sistema operacional (`prefers-color-scheme: dark`) em vez das classes de tema do app (`html.light`, `html.beige`, `html.graphite`), e o modal `GradingCriteriaModal` não possuía a classe `.teacher-theme-scope`, deixando rótulos e pílulas ilegíveis no modo claro e os botões de nível quebrando em duas linhas.
+- **Alinhamento Visual:** Padronizados os botões e pílulas (`Leve` em sky, `Normal` em purple, `Rigoroso` em rose) e agrupados `Leve`, `Normal` e `Rigoroso` sempre em linha única (`flex-nowrap`).
+
+**Ações Executadas:**
+1. **`frontend/src/index.css`:** Adicionada diretiva `@custom-variant dark (&:where(html:not(.light):not(.beige), html:not(.light):not(.beige) *));` sincronizando qualquer utilitário `dark:` ao tema ativo do SQLEditor e adicionadas regras WCAG AAA para `indigo` e `slate` dentro de `.teacher-theme-scope`.
+2. **`frontend/src/components/GradingCriteriaModal.tsx`:** Adicionada classe `teacher-theme-scope`, removidas classes `dark:text-*`, alinhada paleta padrão (`sky`/`purple`/`rose`/`amber`/`emerald`) e travado o seletor segmentado `Leve | Normal | Rigoroso` em linha única (`inline-flex flex-nowrap shrink-0`).
+3. **`frontend/src/components/AdminGradingCriteriaView.tsx` e `QuestionCriteriaBadges.tsx`:** Removidas classes `dark:text-*` conflitantes e alinhadas cores aos tokens padrão de `.teacher-theme-scope`.
+4. **Validação (`runQualityTests.mjs`):** Adicionado teste `22.3` validando variante `@custom-variant dark`, `.teacher-theme-scope`, alinhamento horizontal dos 3 botões e ausência de `dark:text-*` nos novos componentes de critérios; validado build de produção (`tsc -b && vite build`).
