@@ -370,7 +370,7 @@ export const AdminGradingCriteriaView: React.FC<AdminGradingCriteriaViewProps> =
                       : meta.badgeClass
                   }`}
                 >
-                  {activeRulesCount}/11 ativos
+                  {activeRulesCount}/{GRADING_CRITERIA_ORDER.length} ativos
                 </span>
               </div>
               <p

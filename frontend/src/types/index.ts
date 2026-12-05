@@ -365,6 +365,7 @@ export type GradingCriterionId =
   | 'missing_or_wrong_table'
   | 'extra_columns'
   | 'missing_columns'
+  | 'reordered_columns'
   | 'missing_or_wrong_function'
   | 'missing_join'
   | 'missing_clause'

@@ -534,11 +534,12 @@ function findExpectedColumnProjection(
   expectedRows: Record<string, any>[],
   actualRows: Record<string, any>[],
   expectedCols: string[],
-  actualCols: string[]
+  actualCols: string[],
+  allowSameCount = false
 ): ExtraColumnProjectionResult | null {
   const k = expectedCols.length;
   const m = actualCols.length;
-  if (k === 0 || m <= k) return null;
+  if (k === 0 || (!allowSameCount && m <= k) || (allowSameCount && m < k)) return null;
   if (expectedRows.length === 0 || actualRows.length !== expectedRows.length) return null;
 
   const expMatrix = expectedRows.map((row) =>
@@ -594,6 +595,10 @@ function findExpectedColumnProjection(
   let bestResult: ExtraColumnProjectionResult | null = null;
 
   const verifyAssignment = (): ExtraColumnProjectionResult | null => {
+    // Em comparação com mesma quantidade de colunas, exige ao menos uma troca real de posição
+    if (allowSameCount && m === k && assignment.every((cIdx, pos) => cIdx === pos)) {
+      return null;
+    }
     const expStrs = expMatrix.map((r) => r.join(' | '));
     const projStrs = actMatrix.map((r) => assignment.map((cIdx) => r[cIdx]).join(' | '));
 
@@ -655,11 +660,12 @@ function inferColumnMappingForPartialOverlap(
   expectedRows: Record<string, any>[],
   actualRows: Record<string, any>[],
   expectedCols: string[],
-  actualCols: string[]
+  actualCols: string[],
+  allowSameCount = false
 ): number[] | null {
   const k = expectedCols.length;
   const m = actualCols.length;
-  if (k === 0 || m <= k) return null;
+  if (k === 0 || (!allowSameCount && m <= k) || (allowSameCount && m < k)) return null;
   if (expectedRows.length === 0 || actualRows.length === 0) return null;
 
   const used = new Set<number>();
@@ -699,6 +705,28 @@ function inferColumnMappingForPartialOverlap(
   }
 
   return mapping;
+}
+
+/**
+ * Verifica se duas listas de colunas possuem exatamente os mesmos nomes (normalizados),
+ * porém em ordem diferente (ex.: SELECT colB, colA vs SELECT colA, colB).
+ */
+function areSameColumnNamesReordered(expectedCols: string[], actualCols: string[]): boolean {
+  if (expectedCols.length < 2 || actualCols.length !== expectedCols.length) return false;
+  const norm = (s: string) => {
+    const clean = (s || '').trim().toLowerCase();
+    return clean.includes('.') ? clean.split('.').pop()! : clean;
+  };
+  const expList = expectedCols.map(norm);
+  const actList = actualCols.map(norm);
+  if (expList.some((c) => !c) || actList.some((c) => !c)) return false;
+
+  const sortedExp = [...expList].sort();
+  const sortedAct = [...actList].sort();
+  const sameMultiset = sortedExp.every((val, idx) => val === sortedAct[idx]);
+  if (!sameMultiset) return false;
+
+  return expList.some((val, idx) => val !== actList[idx]);
 }
 
 /**
@@ -1006,9 +1034,24 @@ function evaluateQuestionProportional(
   const expFeat = extractSqlFeatures(exp.statement);
   const actFeat = extractSqlFeatures(act.statement);
   const aliasRule = getRuleFromProfile(profile, 'divergent_alias');
+  const reorderedColsRule = getRuleFromProfile(profile, 'reordered_columns');
+
+  const emptyColsReordered =
+    !exp.error &&
+    !act.error &&
+    exp.rows.length === 0 &&
+    act.rows.length === 0 &&
+    !expFeat.selectItems.has('*') &&
+    !actFeat.selectItems.has('*') &&
+    areSameColumnNamesReordered(Array.from(expFeat.selectItems), Array.from(actFeat.selectItems));
+
+  const sameRowsButReorderedNames =
+    !exp.error &&
+    !act.error &&
+    (areSameColumnNamesReordered(exp.columns, act.columns) || emptyColsReordered);
 
   // Caso 100% equivalente no resultado da execução (avalia apenas alias caso o Admin tenha ativado)
-  if (!exp.error && !act.error && areResultSetsEquivalent(exp.rows, act.rows)) {
+  if (!exp.error && !act.error && areResultSetsEquivalent(exp.rows, act.rows) && !sameRowsButReorderedNames) {
     const missingAliases =
       aliasRule.enabled && aliasRule.weightPercent > 0 && expFeat.aliases.size > 0
         ? Array.from(expFeat.aliases).filter((al) => !actFeat.aliases.has(al))
@@ -1093,7 +1136,101 @@ function evaluateQuestionProportional(
   const orderRule = getRuleFromProfile(profile, 'wrong_ordering');
   const rowsRule = getRuleFromProfile(profile, 'divergent_rows');
 
-  // Caso especial: aluno retornou exatamente os mesmos registros esperados com coluna(s) excedente(s)
+  // Caso especial 1: colunas corretas na consulta, porém em ordem diferente (ex.: SELECT colB, colA)
+  const hasSameColCountForReorder =
+    !exp.error &&
+    !act.error &&
+    ((exp.columns.length >= 2 && act.columns.length === exp.columns.length) || emptyColsReordered);
+
+  const reorderedColProj =
+    hasSameColCountForReorder && !emptyColsReordered
+      ? findExpectedColumnProjection(exp.rows, act.rows, exp.columns, act.columns, true)
+      : null;
+
+  if (hasSameColCountForReorder && (reorderedColProj?.multisetMatch || emptyColsReordered)) {
+    const requiresOrderBy = expFeat.clauses.has('ORDER BY');
+    const orderRequirementMet =
+      emptyColsReordered ||
+      !requiresOrderBy ||
+      (Boolean(reorderedColProj?.exactOrderMatch) && actFeat.clauses.has('ORDER BY'));
+
+    if (orderRequirementMet) {
+      const reorderedPct = computeRulePenaltyPercent(reorderedColsRule, 1);
+      const missingAliases =
+        aliasRule.enabled && aliasRule.weightPercent > 0 && expFeat.aliases.size > 0
+          ? Array.from(expFeat.aliases).filter((al) => !actFeat.aliases.has(al))
+          : [];
+      const aliasPct =
+        missingAliases.length > 0
+          ? computeRulePenaltyPercent(aliasRule, missingAliases.length)
+          : 0;
+      const totalPct = Math.min(100, reorderedPct + aliasPct);
+      const earnedPoints = roundPoints(Math.max(0, maxPoints * ((100 - totalPct) / 100)));
+      const actualReorderPenalty = roundPoints(maxPoints * (reorderedPct / 100));
+      const actualAliasPenalty = roundPoints(Math.max(0, roundedMax - earnedPoints - actualReorderPenalty));
+
+      const criterionItems: AutoGradeCriterionItem[] = [
+        {
+          key: 'reordered_columns',
+          label:
+            reorderedPct > 0
+              ? `Colunas corretas em ordem diferente (${buildModeTag(reorderedColsRule, 1)})`
+              : 'Colunas corretas em ordem diferente (sem desconto neste perfil)',
+          status: reorderedPct > 0 ? 'partial' : 'ok',
+          maxPoints: actualReorderPenalty,
+          earnedPoints: 0,
+          deductedPoints: actualReorderPenalty,
+          occurrences: 1,
+          weightPercent: reorderedColsRule.weightPercent,
+          countingMode: reorderedColsRule.countingMode,
+          deductedPercent: reorderedPct,
+        },
+        {
+          key: 'row_overlap',
+          label: `Todas as ${exp.rows.length} linha(s) coincidem com o gabarito (0 pts perdidos em linhas divergentes)`,
+          status: 'ok',
+          maxPoints: earnedPoints,
+          earnedPoints,
+          deductedPoints: 0,
+        },
+      ];
+
+      if (aliasPct > 0) {
+        criterionItems.push({
+          key: 'divergent_alias',
+          label: `Alias(es) divergente(s): ${missingAliases.join(', ')} (${buildModeTag(
+            aliasRule,
+            missingAliases.length
+          )})`,
+          status: 'partial',
+          maxPoints: actualAliasPenalty,
+          earnedPoints: 0,
+          deductedPoints: actualAliasPenalty,
+          occurrences: missingAliases.length,
+          weightPercent: aliasRule.weightPercent,
+          countingMode: aliasRule.countingMode,
+          deductedPercent: aliasPct,
+        });
+      }
+
+      const isFullMatch = earnedPoints >= roundedMax;
+      return {
+        label,
+        passed: isFullMatch,
+        status: isFullMatch ? 'correct' : earnedPoints > 0 ? 'partial' : 'wrong',
+        maxPoints: roundedMax,
+        earnedPoints,
+        studentSqlClean: act.statement,
+        expectedSqlClean: exp.statement,
+        expectedSummary,
+        actualSummary,
+        criterionItems,
+        breakdown: criterionItems.map(formatBreakdownLineFromCriterion),
+      };
+    }
+  }
+
+  // Caso especial 2: aluno retornou exatamente os mesmos registros esperados com coluna(s) excedente(s)
   const hasExtraColumns =
     !exp.error &&
     !act.error &&
@@ -1194,11 +1331,22 @@ function evaluateQuestionProportional(
     }
   }
 
-  // Para casos combinados com colunas extras, projeta apenas as colunas esperadas ao avaliar linhas/ordem
-  const partialColMap = hasExtraColumns
-    ? extraColProj?.columnIndices ??
-      inferColumnMappingForPartialOverlap(exp.rows, act.rows, exp.columns, act.columns)
-    : null;
+  // Para casos combinados com colunas extras ou colunas reordenadas, projeta as colunas na ordem do gabarito
+  let partialColMap: number[] | null = null;
+  let detectedReorderedInCombined = false;
+  if (hasExtraColumns) {
+    partialColMap =
+      extraColProj?.columnIndices ??
+      inferColumnMappingForPartialOverlap(exp.rows, act.rows, exp.columns, act.columns);
+  } else if (hasSameColCountForReorder && !emptyColsReordered) {
+    const permCand =
+      reorderedColProj?.columnIndices ??
+      inferColumnMappingForPartialOverlap(exp.rows, act.rows, exp.columns, act.columns, true);
+    if (permCand && permCand.some((cIdx, pos) => cIdx !== pos)) {
+      partialColMap = permCand;
+      detectedReorderedInCombined = true;
+    }
+  }
 
   interface RawDeductiveEntry {
     key: string;
@@ -1336,6 +1484,21 @@ function evaluateQuestionProportional(
         status: 'ok',
         dedPct: 0,
       });
+
+      if (detectedReorderedInCombined || (sameRowsButReorderedNames && actCols >= 2)) {
+        const reorderedPct = computeRulePenaltyPercent(reorderedColsRule, 1);
+        rawEntries.push({
+          key: 'reordered_columns',
+          label: `Colunas corretas em ordem diferente${
+            reorderedPct > 0 ? ` (${buildModeTag(reorderedColsRule, 1)})` : ''
+          }`,
+          status: reorderedPct > 0 ? 'partial' : 'ok',
+          dedPct: reorderedPct,
+          occurrences: 1,
+          weightPercent: reorderedColsRule.weightPercent,
+          countingMode: reorderedColsRule.countingMode,
+        });
+      }
     }
   } else {
     rawEntries.push({
@@ -1503,12 +1666,31 @@ function evaluateQuestionProportional(
       const extraRows = Math.max(0, rowsForOverlap.length - overlap.matchedCount);
       const divergentOccurrences = Math.max(1, missingRows + extraRows);
       const errorRatio = Math.max(0, Math.min(1, 1 - overlap.ratio));
-      const rowsPct = computeRulePenaltyPercent(rowsRule, divergentOccurrences, errorRatio);
+
+      // Evita dupla penalização: quando erro estrutural já descontou pontos (ex.: faltou WHERE, tabela, JOIN, função, colunas),
+      // a divergência de linhas decorre daquele erro e não deve ser cobrada em dobro.
+      const hasPriorStructuralDeduction = rawEntries.some(
+        (e) =>
+          e.dedPct > 0 &&
+          (e.key === 'verb' ||
+            e.key === 'syntax' ||
+            e.key === 'tables' ||
+            e.key === 'col_count' ||
+            e.key === 'aggregates' ||
+            e.key === 'joins' ||
+            e.key.startsWith('clause_'))
+      );
+
+      const rowsPct = hasPriorStructuralDeduction
+        ? 0
+        : computeRulePenaltyPercent(rowsRule, divergentOccurrences, errorRatio);
 
       rawEntries.push({
         key: 'row_overlap',
         label:
-          overlap.matchedCount > 0
+          hasPriorStructuralDeduction
+            ? `${overlap.matchedCount} de ${overlap.expectedCount} linha(s) coincidem com o gabarito (sem dupla penalização: erro estrutural já descontado)`
+            : overlap.matchedCount > 0
             ? `${overlap.matchedCount} de ${overlap.expectedCount} linha(s) de saída coincidem com o gabarito${
                 rowsPct > 0 ? ` (${buildModeTag(rowsRule, divergentOccurrences)})` : ''
               }`

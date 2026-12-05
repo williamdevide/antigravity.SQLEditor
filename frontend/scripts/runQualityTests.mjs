@@ -2809,6 +2809,72 @@ await runTest('22.3 Tema adaptativo em Critérios/Pedágios (sem dark: vs OS, te
   assert.equal(badgesSrc.includes('dark:text-'), false, 'QuestionCriteriaBadges não deve depender de dark:text-*');
 });
 
+await runTest('22.4 Colunas corretas em ordem diferente desconta 0,5% único (sem perder em linhas divergentes) e evita dupla penalização', () => {
+  const setupSql = [
+    'CREATE TABLE clientes (id INT, nome VARCHAR(50), cidade VARCHAR(50));',
+    "INSERT INTO clientes VALUES (1, 'Ana', 'Ourinhos'), (2, 'Bruno', 'Bauru');",
+  ];
+  const answerKeySql = 'SELECT nome, cidade FROM clientes ORDER BY nome ASC;';
+  const swappedStudentSql = 'SELECT cidade, nome FROM clientes ORDER BY nome ASC;';
+
+  // 1) Colunas corretas em ordem trocada: desconta apenas 0,5% único e 0 pts em row_overlap
+  for (const strictness of ['lenient', 'normal', 'strict']) {
+    const resSwap = autoGrader.autoGradeStudentSubmission({
+      studentSql: swappedStudentSql,
+      answerKeySql,
+      setupDatabaseScripts: setupSql,
+      strictness,
+      maxScore: 10, // Questão = 10 pts -> 0,5% = 0,05 pt -> nota = 9,95
+    });
+    assert.equal(resSwap.score, 9.95, `Esperado 9.95 em ${strictness}, obteve ${resSwap.score}`);
+    const criteria = resSwap.items[0].criterionItems || [];
+    const reorderItem = criteria.find((c) => c.key === 'reordered_columns');
+    const rowItem = criteria.find((c) => c.key === 'row_overlap');
+    assert.ok(reorderItem && reorderItem.deductedPoints === 0.05 && reorderItem.deductedPercent === 0.5);
+    assert.ok(rowItem && rowItem.status === 'ok' && rowItem.deductedPoints === 0);
+  }
+
+  // 2) Mesmos nomes em ordem trocada com valores simétricos (ex.: 10, 10) também detecta reordered_columns
+  const symSetup = [
+    'CREATE TABLE medidas (colA INT, colB INT); INSERT INTO medidas VALUES (10, 10);',
+  ];
+  const resSym = autoGrader.autoGradeStudentSubmission({
+    studentSql: 'SELECT colB, colA FROM medidas;',
+    answerKeySql: 'SELECT colA, colB FROM medidas;',
+    setupDatabaseScripts: symSetup,
+    strictness: 'normal',
+    maxScore: 100,
+  });
+  assert.equal(resSym.score, 99.5, `Valores simétricos com colunas invertidas devem descontar 0.5%, obteve ${resSym.score}`);
+
+  // 3) Sem dupla penalização: quando faltou cláusula WHERE, row_overlap não acumula desconto em dobro
+  const resNoWhere = autoGrader.autoGradeStudentSubmission({
+    studentSql: 'SELECT nome, cidade FROM clientes;',
+    answerKeySql: "SELECT nome, cidade FROM clientes WHERE cidade = 'Ourinhos';",
+    setupDatabaseScripts: setupSql,
+    strictness: 'normal',
+    maxScore: 100,
+  });
+  const noWhereItems = resNoWhere.items[0].criterionItems || [];
+  const clauseItem = noWhereItems.find((c) => c.key === 'clause_where');
+  const rowNoWhere = noWhereItems.find((c) => c.key === 'row_overlap');
+  assert.ok(clauseItem && clauseItem.deductedPoints > 0, 'Deve descontar cláusula WHERE ausente');
+  assert.ok(rowNoWhere && rowNoWhere.deductedPoints === 0, 'Não deve acumular desconto de linhas divergentes após erro estrutural');
+  assert.equal(resNoWhere.score, 85, 'Normal (WHERE = 15%) sem dupla penalização deve resultar 85 pts');
+
+  // 4) Erro exclusivo de lógica/filtro (WHERE presente com condição errada) dispara divergent_rows normalmente
+  const resWrongCond = autoGrader.autoGradeStudentSubmission({
+    studentSql: "SELECT nome, cidade FROM clientes WHERE cidade = 'Campinas';",
+    answerKeySql: "SELECT nome, cidade FROM clientes WHERE cidade = 'Ourinhos';",
+    setupDatabaseScripts: setupSql,
+    strictness: 'normal',
+    maxScore: 100,
+  });
+  const wrongCondRow = (resWrongCond.items[0].criterionItems || []).find((c) => c.key === 'row_overlap');
+  assert.ok(wrongCondRow && wrongCondRow.deductedPoints === 35, 'Erro lógico exclusivo com WHERE errado deve aplicar divergent_rows (35%)');
+  assert.equal(resWrongCond.score, 65);
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

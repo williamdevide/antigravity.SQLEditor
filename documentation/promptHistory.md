@@ -5076,3 +5076,18 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
 2. **`frontend/src/components/GradingCriteriaModal.tsx`:** Adicionada classe `teacher-theme-scope`, removidas classes `dark:text-*`, alinhada paleta padrão (`sky`/`purple`/`rose`/`amber`/`emerald`) e travado o seletor segmentado `Leve | Normal | Rigoroso` em linha única (`inline-flex flex-nowrap shrink-0`).
 3. **`frontend/src/components/AdminGradingCriteriaView.tsx` e `QuestionCriteriaBadges.tsx`:** Removidas classes `dark:text-*` conflitantes e alinhadas cores aos tokens padrão de `.teacher-theme-scope`.
 4. **Validação (`runQualityTests.mjs`):** Adicionado teste `22.3` validando variante `@custom-variant dark`, `.teacher-theme-scope`, alinhamento horizontal dos 3 botões e ausência de `dark:text-*` nos novos componentes de critérios; validado build de produção (`tsc -b && vite build`).
+
+---
+
+### Prompt 85
+> `/agente-orquestrador /grill-me /goal nos criterios quero que trate o seguinte:
+> - deve haver um criterio para quando o aluno faz as colunas corretas, mas em uma ordem diferente do solicitado (exemplo: exercicio pede colunaA e colunaB, o aluno escreve SELECT colunaB, colunaA...), nesse caso será unico e 0,5%, mas não deverá perder pontos no criterio de linhas divergentes na saida. alias, acho que esse criterio é redundante com os outros, digo se a pessoa já perdeu ponto em outros vai perder nesse. avalie se realmente é redundante ou se tem algum caso em que ele ocorra exclusivo, senão retire ele.`
+
+**Decisões `/grill-me` aplicadas:**
+- **Diagnóstico sobre `divergent_rows`:** Identificado que "Linhas divergentes na saída" é **não redundante** apenas quando a estrutura SQL inteira bate (verbo, sintaxe, tabelas, colunas, funções, cláusulas presentes), porém o aluno erra a lógica/condição (ex.: `WHERE preco < 100` em vez de `> 100`, `JOIN ... ON` errado, fórmula de cálculo incorreta ou `LIMIT` errado). Nos demais casos em que um critério estrutural já descontou pontos, `divergent_rows` gerava dupla penalização.
+- **Resolução aprovada:** Manter `divergent_rows` exclusivamente para erros lógicos sem desconto estrutural prévio (zerando qualquer cobrança dupla quando `wrong_verb`, `syntax_error`, `missing_or_wrong_table`, `extra_columns`, `missing_columns`, `missing_or_wrong_function`, `missing_join` ou `missing_clause` já tiverem aplicado desconto), e adicionar o critério **`reordered_columns`** (`0,5%` único padrão nos 3 perfis) projetando as colunas na ordem esperada antes da comparação de linhas para que `SELECT colB, colA` perca apenas `0,5%` e **0 pts** em linhas divergentes.
+
+**Ações Executadas:**
+1. **`types/index.ts` & `gradingCriteriaConfig.ts` & `AdminGradingCriteriaView.tsx`:** Adicionado `'reordered_columns'` ao catálogo (agora 12 critérios configuráveis no Admin), configurado padrão `0,5% único` nos perfis Leve/Normal/Rigoroso e atualizado contador dinâmico `/{GRADING_CRITERIA_ORDER.length} ativos`.
+2. **`services/autoGraderService.ts`:** Generalizado `findExpectedColumnProjection` / `inferColumnMappingForPartialOverlap` + `areSameColumnNamesReordered` para detectar colunas corretas em ordem invertida (inclusive com 0 linhas ou valores simétricos), aplicar `reordered_columns` sem descontar em `row_overlap` e bloquear dupla penalização de `divergent_rows` via `hasPriorStructuralDeduction`.
+3. **Validação (`runQualityTests.mjs`):** Adicionado teste `22.4` cobrindo ordem invertida em 3 níveis, valores simétricos, ausência de dupla penalização em falta de `WHERE` e disparo exclusivo de `divergent_rows` em erro lógico de condição.

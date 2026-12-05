@@ -13,6 +13,7 @@ export const GRADING_CRITERIA_ORDER: GradingCriterionId[] = [
   'missing_or_wrong_table',
   'extra_columns',
   'missing_columns',
+  'reordered_columns',
   'missing_or_wrong_function',
   'missing_join',
   'missing_clause',
@@ -60,6 +61,11 @@ export const GRADING_CRITERION_CATALOG: Record<GradingCriterionId, CriterionCata
     label: 'Coluna(s) faltante(s)',
     description: 'Colunas solicitadas pelo enunciado/gabarito não foram retornadas.',
   },
+  reordered_columns: {
+    id: 'reordered_columns',
+    label: 'Ordem das colunas diferente',
+    description: 'Aluno selecionou as colunas corretas, porém em ordem diferente da solicitada (ex.: SELECT colB, colA). Não desconta em linhas divergentes.',
+  },
   missing_or_wrong_function: {
     id: 'missing_or_wrong_function',
     label: 'Função / Agregação ausente ou incorreta',
@@ -83,7 +89,7 @@ export const GRADING_CRITERION_CATALOG: Record<GradingCriterionId, CriterionCata
   divergent_rows: {
     id: 'divergent_rows',
     label: 'Linhas divergentes na saída',
-    description: 'Após execução limpa, os registros retornados diferem do conjunto esperado pelo gabarito.',
+    description: 'Após execução limpa, registros divergem por erro de lógica/condição (sem dupla penalização quando já há erro estrutural descontado).',
     supportsProportional: true,
   },
   divergent_alias: {
@@ -129,6 +135,7 @@ export const DEFAULT_GRADING_CRITERIA_CONFIG: GradingCriteriaConfigDoc = {
         buildRule('missing_or_wrong_table', true, 25, 'per_occurrence', 60),
         buildRule('extra_columns', true, 1, 'unique'),
         buildRule('missing_columns', true, 10, 'per_occurrence', 50),
+        buildRule('reordered_columns', true, 0.5, 'unique'),
         buildRule('missing_or_wrong_function', true, 12, 'per_occurrence', 40),
         buildRule('missing_join', true, 15, 'per_occurrence', 45),
         buildRule('missing_clause', true, 10, 'per_occurrence', 45),
@@ -150,6 +157,7 @@ export const DEFAULT_GRADING_CRITERIA_CONFIG: GradingCriteriaConfigDoc = {
         buildRule('missing_or_wrong_table', true, 35, 'per_occurrence', 75),
         buildRule('extra_columns', true, 5, 'unique'),
         buildRule('missing_columns', true, 15, 'per_occurrence', 60),
+        buildRule('reordered_columns', true, 0.5, 'unique'),
         buildRule('missing_or_wrong_function', true, 18, 'per_occurrence', 50),
         buildRule('missing_join', true, 20, 'per_occurrence', 60),
         buildRule('missing_clause', true, 15, 'per_occurrence', 60),
@@ -171,6 +179,7 @@ export const DEFAULT_GRADING_CRITERIA_CONFIG: GradingCriteriaConfigDoc = {
         buildRule('missing_or_wrong_table', true, 45, 'per_occurrence', 85),
         buildRule('extra_columns', true, 10, 'per_occurrence', 40),
         buildRule('missing_columns', true, 25, 'per_occurrence', 75),
+        buildRule('reordered_columns', true, 0.5, 'unique'),
         buildRule('missing_or_wrong_function', true, 25, 'per_occurrence', 60),
         buildRule('missing_join', true, 30, 'per_occurrence', 75),
         buildRule('missing_clause', true, 20, 'per_occurrence', 70),
