@@ -230,6 +230,7 @@ export interface ClassItem {
   activeExamTimeoutPolicy?: 'extra_time' | 'auto_close' | null; // Comportamento ao esgotar o cronômetro
   activeExamRequireScreenCapture?: boolean | null; // Solicita compartilhamento de tela híbrido para prints
   activeExamTotalQuestions?: number | null; // Total esperado de questões na avaliação ativa
+  activeExamMaxScore?: number | null; // Pontuação máxima total configurada para a avaliação ativa (padrão 100)
   activeExamEndedAt?: string | null; // Timestamp de encerramento manual pelo professor
   lastEndedExamSessionId?: string | null; // Última avaliação encerrada para liberar menu de entregues
   examAutoOpenScriptIds?: string[] | null; // IDs de exemplos e provas selecionados para abrir automaticamente no Modo Avaliação
@@ -265,7 +266,8 @@ export type SystemEventType =
   | 'CLASS_STUDENT_APPROVED'
   | 'CLASS_STUDENT_REMOVED'
   | 'ROLE_CHANGED'
-  | 'USER_DELETED';
+  | 'USER_DELETED'
+  | 'GRADING_CRITERIA_UPDATED';
 
 export interface SystemEventItem {
   id: string;
@@ -302,7 +304,7 @@ export interface ExamSessionItem {
   timeoutPolicy?: 'extra_time' | 'auto_close' | null;
   requireScreenCapture?: boolean | null;
   totalQuestions?: number | null;
-  maxScore: number; // sempre 100
+  maxScore: number; // Pontuação máxima configurada na criação da avaliação (padrão 100)
   examScriptIds?: string[];
   autoOpenScriptIds?: string[];
   createdBy: string;
@@ -328,6 +330,10 @@ export interface AutoGradeCriterionItem {
   maxPoints: number;
   earnedPoints: number;
   deductedPoints: number;
+  occurrences?: number;
+  weightPercent?: number;
+  countingMode?: PenaltyCountingMode;
+  deductedPercent?: number;
 }
 
 export interface AutoGradeQueryDetail {
@@ -352,6 +358,50 @@ export interface AutoGradeQueryDetail {
 
 export type AutoGradeStrictness = 'lenient' | 'normal' | 'strict';
 export type GradingOrigin = 'batch' | 'individual';
+
+export type GradingCriterionId =
+  | 'wrong_verb'
+  | 'syntax_error'
+  | 'missing_or_wrong_table'
+  | 'extra_columns'
+  | 'missing_columns'
+  | 'missing_or_wrong_function'
+  | 'missing_join'
+  | 'missing_clause'
+  | 'wrong_ordering'
+  | 'divergent_rows'
+  | 'divergent_alias';
+
+export type PenaltyCountingMode = 'unique' | 'per_occurrence' | 'proportional';
+
+export interface GradingCriterionRule {
+  id: GradingCriterionId;
+  label: string;
+  description: string;
+  enabled: boolean;
+  weightPercent: number; // % da pontuação máxima da questão por ocorrência ou único
+  countingMode: PenaltyCountingMode;
+  maxDeductionPercent?: number | null; // Teto máximo (%) opcional quando por ocorrência
+  supportsProportional?: boolean;
+}
+
+export interface GradingProfileConfig {
+  id: AutoGradeStrictness;
+  label: string;
+  description: string;
+  syntaxErrorCapPercent: number | null; // Teto máximo (%) da questão quando há erro de sintaxe
+  wrongTableZeroRowsCapPercent: number | null; // Teto máximo (%) quando tabela errada e 0 linhas
+  rules: GradingCriterionRule[];
+}
+
+export interface GradingCriteriaConfigDoc {
+  version: number;
+  updatedAt?: string;
+  updatedByUid?: string;
+  updatedByName?: string;
+  updatedByEmail?: string;
+  profiles: Record<AutoGradeStrictness, GradingProfileConfig>;
+}
 
 export interface AutoGradeDetails {
   totalQueries: number;
@@ -382,7 +432,8 @@ export interface SavedScriptItem {
   visibleInClassroom?: boolean; // Olho Modo Sala de Aula (default true)
   visibleInExam?: boolean; // Olho Modo Avaliação (default true para 'exam', false para demais)
   answerKeySql?: string; // Gabarito SQL opcional da avaliação para correção automática
-  grade?: number | null; // Nota atribuída (0 a 100) em entregas de avaliação (null quando correção excluída)
+  grade?: number | null; // Nota atribuída (0 a examMaxScore) em entregas de avaliação (null quando correção excluída)
+  examMaxScore?: number | null; // Pontuação máxima da avaliação associada à entrega (padrão 100)
   teacherFeedback?: string | null; // Feedback do professor na entrega
   gradedAt?: string | null;
   gradedBy?: string | null;

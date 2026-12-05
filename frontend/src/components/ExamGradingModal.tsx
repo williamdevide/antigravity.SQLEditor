@@ -4,6 +4,11 @@ import {
   AUTO_GRADE_STRICTNESS_META,
 } from '../services/autoGraderService';
 import { gradeExamSubmission } from '../services/scriptService';
+import {
+  getCachedGradingCriteriaConfigSync,
+  getGradingCriteriaConfig,
+} from '../services/gradingConfigService';
+import { formatScorePoints } from '../utils/gradingCriteriaConfig';
 import { formatStudentDisplayName } from '../utils/studentNameFormatter';
 import { getGradeBadgeClasses } from '../utils/examAnalytics';
 import {
@@ -17,6 +22,7 @@ import type {
   AutoGradeDetails,
   AutoGradeQueryDetail,
   AutoGradeStrictness,
+  GradingCriteriaConfigDoc,
 } from '../types';
 
 interface ExamGradingModalProps {
@@ -24,6 +30,8 @@ interface ExamGradingModalProps {
   allStudentSubmissions?: SavedScriptItem[];
   classExams: SavedScriptItem[];
   classDatabaseScripts: SavedScriptItem[];
+  examMaxScore?: number;
+  criteriaConfig?: GradingCriteriaConfigDoc | null;
   teacherUid: string;
   onClose: () => void;
   onSaved: (updated: {
@@ -40,13 +48,15 @@ interface ExamGradingModalProps {
 }
 
 /**
- * Tela dedicada de Visualização e Correção Automática/Manual de Avaliações (Escala 0 a 100)
+ * Tela dedicada de Visualização e Correção Automática/Manual de Avaliações (Pontuação máxima configurável)
  */
 export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
   submission: initialSubmission,
   allStudentSubmissions = [],
   classExams,
   classDatabaseScripts,
+  examMaxScore,
+  criteriaConfig: providedCriteriaConfig,
   teacherUid,
   onClose,
   onSaved,
@@ -74,6 +84,36 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
   );
   const [isSaving, setIsSaving] = useState(false);
   const [isCriteriaModalOpen, setIsCriteriaModalOpen] = useState(false);
+  const [liveCriteriaConfig, setLiveCriteriaConfig] = useState<GradingCriteriaConfigDoc>(
+    () => providedCriteriaConfig || getCachedGradingCriteriaConfigSync()
+  );
+
+  useEffect(() => {
+    if (providedCriteriaConfig) {
+      setLiveCriteriaConfig(providedCriteriaConfig);
+      return;
+    }
+    let mounted = true;
+    getGradingCriteriaConfig()
+      .then((cfg) => {
+        if (mounted) setLiveCriteriaConfig(cfg);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [providedCriteriaConfig]);
+
+  const effectiveMaxScore = useMemo(() => {
+    if (typeof examMaxScore === 'number' && Number.isFinite(examMaxScore) && examMaxScore > 0) {
+      return Math.round(examMaxScore * 100) / 100;
+    }
+    const stored = autoDetails?.maxScore ?? currentSubmission.autoGradeDetails?.maxScore ?? currentSubmission.examMaxScore;
+    if (typeof stored === 'number' && Number.isFinite(stored) && stored > 0) {
+      return Math.round(stored * 100) / 100;
+    }
+    return 100;
+  }, [examMaxScore, autoDetails?.maxScore, currentSubmission.autoGradeDetails?.maxScore, currentSubmission.examMaxScore]);
 
   const matchedExamTemplateSql = useMemo(() => {
     const selectedExamObj = classExams.find((e) => e.id === selectedExamId);
@@ -148,6 +188,8 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
       answerKeySql,
       setupDatabaseScripts: classDatabaseScripts.map((d) => d.content),
       strictness: selectedStrictness,
+      maxScore: effectiveMaxScore,
+      criteriaConfig: liveCriteriaConfig,
       gradingOrigin: 'individual',
       ...(keepCuts ? { customQuestionCuts: keepCuts } : {}),
       examTemplateSql: selectedExamObj?.content || '',
@@ -157,19 +199,21 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
     setShowAnswerKeyEditor(false);
   };
 
-  // Permite ao professor ajustar a pontuação individual de uma questão e recalcular os 100 pontos automaticamente
+  // Permite ao professor ajustar a pontuação individual de uma questão e recalcular o total automaticamente
   const handleQuestionPointsChange = (idx: number, rawVal: string) => {
     if (!autoDetails) return;
     const item = autoDetails.items[idx];
     if (!item) return;
-    const maxPts = item.maxPoints ?? (autoDetails.totalQueries > 0 ? 100 / autoDetails.totalQueries : 100);
+    const maxPts =
+      item.maxPoints ??
+      (autoDetails.totalQueries > 0 ? effectiveMaxScore / autoDetails.totalQueries : effectiveMaxScore);
     const parsed = Math.max(0, Math.min(maxPts, Number(rawVal) || 0));
 
     const updatedItems: AutoGradeQueryDetail[] = autoDetails.items.map((it, i) => {
       if (i !== idx) return it;
-      const rounded = Math.round(parsed * 10) / 10;
+      const rounded = Math.round(parsed * 100) / 100;
       const newStatus: 'correct' | 'partial' | 'wrong' =
-        rounded >= (it.maxPoints ?? maxPts) - 0.05
+        rounded >= (it.maxPoints ?? maxPts) - 0.02
           ? 'correct'
           : rounded > 0
           ? 'partial'
@@ -188,10 +232,13 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
       0
     );
     const allCorrect = updatedItems.every((it) => it.status === 'correct');
-    const newScore = allCorrect ? 100 : Math.min(100, Math.round(newTotalRaw * 10) / 10);
+    const newScore = allCorrect
+      ? effectiveMaxScore
+      : Math.min(effectiveMaxScore, Math.round(newTotalRaw * 100) / 100);
 
     setAutoDetails({
       ...autoDetails,
+      maxScore: effectiveMaxScore,
       passedQueries: updatedItems.filter((it) => it.status === 'correct' || it.passed).length,
       partialQueries: updatedItems.filter((it) => it.status === 'partial').length,
       score: newScore,
@@ -204,16 +251,18 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
     e.preventDefault();
     try {
       setIsSaving(true);
-      const numericGrade = Math.round(Math.max(0, Math.min(100, Number(grade) || 0)) * 10) / 10;
+      const numericGrade = Math.round(Math.max(0, Math.min(effectiveMaxScore, Number(grade) || 0)) * 100) / 100;
       const finalAutoDetails: AutoGradeDetails | undefined = autoDetails
         ? {
             ...autoDetails,
+            maxScore: effectiveMaxScore,
             strictness: autoDetails.strictness || selectedStrictness,
             gradingOrigin: 'individual',
           }
         : undefined;
       await gradeExamSubmission(currentSubmission.id, {
         grade: numericGrade,
+        examMaxScore: effectiveMaxScore,
         teacherFeedback: feedback,
         gradedBy: teacherUid,
         gradePublished,
@@ -242,7 +291,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
     onDeleteSubmission(currentSubmission.id);
   };
 
-  const numericGradePreview = Math.max(0, Math.min(100, Number(grade) || 0));
+  const numericGradePreview = Math.max(0, Math.min(effectiveMaxScore, Number(grade) || 0));
 
   return (
     <div className="teacher-theme-scope fixed inset-0 z-[99999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-150">
@@ -320,11 +369,12 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
 
             <div
               className={`px-3.5 py-1.5 rounded-2xl border font-black text-sm inline-flex items-center gap-1.5 whitespace-nowrap ${getGradeBadgeClasses(
-                numericGradePreview
+                numericGradePreview,
+                effectiveMaxScore
               )}`}
             >
-              <span>{numericGradePreview.toFixed(1)}</span>
-              <span className="text-[11px] font-semibold opacity-80">/ 100 pts</span>
+              <span>{formatScorePoints(numericGradePreview)}</span>
+              <span className="text-[11px] font-semibold opacity-80">/ {effectiveMaxScore} pts</span>
             </div>
 
             {onClearGrade && isCurrentlyGraded && (
@@ -389,7 +439,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                 <span className="material-symbols-outlined text-purple-400 text-[18px]">auto_awesome</span>
                 <div>
                   <h4 className="text-xs font-bold text-[var(--text-primary)]">
-                    Gabarito SQL &amp; Auto-Correção Proporcional (0 a 100 pontos)
+                    Gabarito SQL &amp; Auto-Correção Dedutiva (0 a {effectiveMaxScore} pts)
                   </h4>
                   <p className="text-[10px] text-[var(--text-muted)]">
                     Remove automaticamente todos os comentários da prova e do gabarito, atribui peso igual por questão e avalia acertos parciais.
@@ -436,14 +486,14 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                   className="px-4 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-lg transition-all"
                 >
                   <span className="material-symbols-outlined text-[15px]">bolt</span>
-                  <span>Executar Auto-Correção (0–100)</span>
+                  <span>Executar Auto-Correção (0–{effectiveMaxScore})</span>
                 </button>
               </div>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-[10.5px] text-[var(--text-secondary)]">
                 <strong>Critério selecionado ({AUTO_GRADE_STRICTNESS_META[selectedStrictness].label}):</strong>{' '}
-                {AUTO_GRADE_STRICTNESS_META[selectedStrictness].description}
+                {liveCriteriaConfig.profiles[selectedStrictness]?.description || AUTO_GRADE_STRICTNESS_META[selectedStrictness].description}
               </p>
               {autoDetails?.hasManualCuts && (
                 <div className="flex items-center gap-2 text-[10.5px] text-amber-300 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg">
@@ -496,7 +546,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                     <span>
                       Análise por Questão ({autoDetails.totalQueries}{' '}
                       {autoDetails.totalQueries === 1 ? 'questão' : 'questões'} • Peso:{' '}
-                      {(100 / Math.max(1, autoDetails.totalQueries)).toFixed(1)} pts/questão)
+                      {formatScorePoints(effectiveMaxScore / Math.max(1, autoDetails.totalQueries))} pts/questão)
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
@@ -525,13 +575,13 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                   const status = item.status || (item.passed ? 'correct' : 'wrong');
                   const rawMaxPts =
                     item.maxPoints ??
-                    100 / Math.max(1, autoDetails.totalQueries);
-                  const maxPts = Math.round(rawMaxPts * 10) / 10;
+                    effectiveMaxScore / Math.max(1, autoDetails.totalQueries);
+                  const maxPts = Math.round(rawMaxPts * 100) / 100;
                   const rawCurrentPts =
                     item.manualPoints ?? item.earnedPoints ?? (item.passed ? maxPts : 0);
                   const currentPts = Math.min(
                     maxPts,
-                    Math.max(0, Math.round(rawCurrentPts * 10) / 10)
+                    Math.max(0, Math.round(rawCurrentPts * 100) / 100)
                   );
                   const promptText = (questionPrompts[idx] || item.promptText || '').trim();
 
@@ -616,7 +666,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                           </label>
                           <input
                             type="number"
-                            step="0.1"
+                            step="any"
                             min="0"
                             max={maxPts}
                             value={currentPts}
@@ -624,7 +674,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
                             className="w-16 px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs font-black text-[var(--accent-yellow)] text-center"
                           />
                           <span className="text-[10.5px] font-mono text-[var(--text-muted)]">
-                            / {maxPts.toFixed(1)}
+                            / {formatScorePoints(maxPts)}
                           </span>
                         </div>
                       </div>
@@ -701,13 +751,13 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-3 border-t border-[var(--border-color)]">
             <div>
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-                Nota Final (0 a 100)
+                Nota Final (0 a {effectiveMaxScore})
               </label>
               <input
                 type="number"
-                step="0.1"
+                step="any"
                 min="0"
-                max="100"
+                max={effectiveMaxScore}
                 required
                 value={grade}
                 onChange={(e) => setGrade(e.target.value)}
@@ -763,9 +813,14 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
       {isCriteriaModalOpen && (
         <GradingCriteriaModal
           initialStrictness={autoDetails?.strictness || selectedStrictness}
+          examMaxScore={effectiveMaxScore}
+          totalQuestions={autoDetails?.totalQueries || 10}
           questionWeight={
-            autoDetails?.totalQueries ? 100 / Math.max(1, autoDetails.totalQueries) : 10
+            autoDetails?.totalQueries
+              ? effectiveMaxScore / Math.max(1, autoDetails.totalQueries)
+              : effectiveMaxScore / 10
           }
+          criteriaConfig={liveCriteriaConfig}
           onClose={() => setIsCriteriaModalOpen(false)}
         />
       )}

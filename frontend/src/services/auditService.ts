@@ -82,6 +82,8 @@ export function getEventTypeLabel(type: SystemEventType): string {
       return 'Nível de Permissão Alterado';
     case 'USER_DELETED':
       return 'Usuário Excluído da Plataforma';
+    case 'GRADING_CRITERIA_UPDATED':
+      return 'Critérios de Correção Atualizados';
     default:
       return type;
   }

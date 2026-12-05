@@ -81,9 +81,13 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
     [analytics.rows, studentSortMode]
   );
 
+  const examMaxScore = examProcess.maxScore > 0 ? examProcess.maxScore : 100;
+  const recoveryThreshold = Math.round(examMaxScore * 0.5 * 10) / 10;
+  const isScale100 = Math.abs(examMaxScore - 100) < 0.01;
+
   const failedOrMissingRows = useMemo(
-    () => filterFailedOrMissingRows(sortedAllRows, 50),
-    [sortedAllRows]
+    () => filterFailedOrMissingRows(sortedAllRows, recoveryThreshold),
+    [sortedAllRows, recoveryThreshold]
   );
 
   const displayedTableRows = useMemo(
@@ -121,7 +125,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
     const targetRows = isFailedOnly ? failedOrMissingRows : sortedAllRows;
 
     if (isFailedOnly && targetRows.length === 0) {
-      alert('Nenhum aluno ficou abaixo de 50 pontos ou sem entrega nesta avaliação.');
+      alert(`Nenhum aluno ficou abaixo de ${recoveryThreshold} pontos ou sem entrega nesta avaliação.`);
       return;
     }
 
@@ -132,7 +136,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
     }
 
     const gradedBelow50Count = targetRows.filter(
-      (r) => r.delivered && r.graded && r.totalScore !== null && r.totalScore < 50
+      (r) => r.delivered && r.graded && r.totalScore !== null && r.totalScore < recoveryThreshold
     ).length;
     const missingCount = targetRows.filter((r) => !r.delivered).length;
 
@@ -157,12 +161,14 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
           })
           .join('');
 
+        const pctScore =
+          r.totalScore === null ? 0 : (r.totalScore / examMaxScore) * 100;
         const totalColor =
           r.totalScore === null
             ? '#d97706'
-            : r.totalScore >= 70
+            : pctScore >= 70
             ? '#059669'
-            : r.totalScore >= 50
+            : pctScore >= 50
             ? '#d97706'
             : '#dc2626';
 
@@ -170,7 +176,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
           ? '<span style="color:#94a3b8;">Não entregou</span>'
           : !r.graded || r.totalScore === null
           ? '<span style="color:#d97706;font-weight:700;">Em correção</span>'
-          : `<strong style="color:${totalColor};">${r.totalScore.toFixed(1)} / 100</strong>`;
+          : `<strong style="color:${totalColor};">${r.totalScore.toFixed(1)} / ${examMaxScore}</strong>`;
 
         const statusLabel = !r.delivered
           ? 'Sem entrega'
@@ -208,11 +214,12 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
       )
       .join('');
 
+    const passCutoffLabel = isScale100 ? '60' : `${Math.round(examMaxScore * 0.6 * 10) / 10}`;
     const kpisHtml = isFailedOnly
       ? `
   <div class="kpis" style="grid-template-columns: repeat(4, 1fr);">
     <div class="kpi"><div class="kpi-label">Total Recuperação</div><div class="kpi-val">${targetRows.length} / ${analytics.classSummary.enrolledCount}</div></div>
-    <div class="kpi"><div class="kpi-label">Nota &lt; 50</div><div class="kpi-val">${gradedBelow50Count}</div></div>
+    <div class="kpi"><div class="kpi-label">Nota &lt; ${recoveryThreshold}</div><div class="kpi-val">${gradedBelow50Count}</div></div>
     <div class="kpi"><div class="kpi-label">Sem Entrega</div><div class="kpi-val">${missingCount}</div></div>
     <div class="kpi"><div class="kpi-label">Média da Turma</div><div class="kpi-val">${analytics.classSummary.averageScore.toFixed(1)} pts</div></div>
   </div>`
@@ -222,24 +229,24 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
     <div class="kpi"><div class="kpi-label">Corrigidas</div><div class="kpi-val">${analytics.classSummary.gradedCount}</div></div>
     <div class="kpi"><div class="kpi-label">Média da Turma</div><div class="kpi-val">${analytics.classSummary.averageScore.toFixed(1)} pts</div></div>
     <div class="kpi"><div class="kpi-label">Mediana</div><div class="kpi-val">${analytics.classSummary.medianScore.toFixed(1)} pts</div></div>
-    <div class="kpi"><div class="kpi-label">Aprovação (≥ 60)</div><div class="kpi-val">${analytics.classSummary.passRate.toFixed(1)}%</div></div>
-    <div class="kpi"><div class="kpi-label">Menor / Maior</div><div class="kpi-val">${analytics.classSummary.minScore.toFixed(0)} – ${analytics.classSummary.maxScore.toFixed(0)}</div></div>
+    <div class="kpi"><div class="kpi-label">Aprovação (≥ ${passCutoffLabel})</div><div class="kpi-val">${analytics.classSummary.passRate.toFixed(1)}%</div></div>
+    <div class="kpi"><div class="kpi-label">Menor / Maior</div><div class="kpi-val">${analytics.classSummary.minScore.toFixed(1)} – ${analytics.classSummary.maxScore.toFixed(1)}</div></div>
   </div>`;
 
     const pdfTitle = isFailedOnly
-      ? `Relatório de Reprovados (< 50) - ${escapeHtml(examProcess.label)}`
+      ? `Relatório de Reprovados (< ${recoveryThreshold}) - ${escapeHtml(examProcess.label)}`
       : `Relatório - ${escapeHtml(examProcess.label)}`;
     const headingText = isFailedOnly
-      ? `Relatório de Reprovados (&lt; 50 pts) • ${escapeHtml(examProcess.label)}`
+      ? `Relatório de Reprovados (&lt; ${recoveryThreshold} pts) • ${escapeHtml(examProcess.label)}`
       : `Relatório de Resultados • ${escapeHtml(examProcess.label)}`;
     const orderNote =
       studentSortMode === 'ranking' ? ' • Ordem: Ranking (Maior → Menor)' : ' • Ordem: Alfabética (A–Z)';
     const filterSubtitleNote = isFailedOnly
-      ? ` • Filtro: Nota &lt; 50 (${gradedBelow50Count}) + Sem entrega (${missingCount}) = ${targetRows.length} aluno(s)${orderNote}`
+      ? ` • Filtro: Nota &lt; ${recoveryThreshold} (${gradedBelow50Count}) + Sem entrega (${missingCount}) = ${targetRows.length} aluno(s)${orderNote}`
       : orderNote;
     const tableSectionTitle = isFailedOnly
-      ? 'Alunos em Recuperação / Reprovados (&lt; 50 pts ou Sem entrega)'
-      : 'Notas por Aluno e por Questão (Escala 0–100)';
+      ? `Alunos em Recuperação / Reprovados (&lt; ${recoveryThreshold} pts ou Sem entrega)`
+      : `Notas por Aluno e por Questão (Escala 0–${examMaxScore})`;
 
     const html = `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -476,7 +483,9 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
               </div>
             </div>
             <div className="p-3 rounded-2xl bg-[var(--bg-primary)] border border-[var(--border-color)]">
-              <div className="text-[10px] uppercase font-bold text-[var(--text-muted)]">Aprovação (≥60)</div>
+              <div className="text-[10px] uppercase font-bold text-[var(--text-muted)]">
+                Aprovação (≥{isScale100 ? '60' : `${Math.round(examMaxScore * 0.6 * 10) / 10}`})
+              </div>
               <div className="text-lg font-black text-emerald-400 mt-0.5">
                 {analytics.classSummary.passRate.toFixed(1)}%
               </div>
@@ -514,14 +523,16 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                         : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-color)] hover:bg-[var(--bg-hover)]'
                     }`}
                   >
-                    <span>Reprovados &lt; 50 / Sem entrega ({failedOrMissingRows.length})</span>
+                    <span>
+                      Reprovados &lt; {recoveryThreshold} / Sem entrega ({failedOrMissingRows.length})
+                    </span>
                   </button>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
                   {tableFilter === 'failed' && (
                     <span className="text-[11px] text-[var(--text-muted)]">
-                      Exibindo apenas nota &lt; 50 ou sem entrega.
+                      Exibindo apenas nota &lt; {recoveryThreshold} ou sem entrega.
                     </span>
                   )}
                   <div className="inline-flex items-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] p-0.5 gap-0.5">
@@ -604,10 +615,11 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                         ) : (
                           <span
                             className={`inline-flex items-center justify-center whitespace-nowrap shrink-0 tabular-nums px-2.5 py-0.5 rounded-lg text-[11px] font-black border ${getGradeBadgeClasses(
-                              row.totalScore
+                              row.totalScore,
+                              examMaxScore
                             )}`}
                           >
-                            {row.totalScore.toFixed(1)} / 100
+                            {row.totalScore.toFixed(1)} / {examMaxScore}
                           </span>
                         )}
                       </td>
@@ -735,8 +747,9 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                             <div
                               className="h-full rounded-full transition-all duration-300"
                               style={{
-                                width: `${Math.min(100, item.averageScore)}%`,
-                                backgroundColor: item.averageScore >= 60 ? '#10b981' : '#f59e0b',
+                                width: `${Math.min(100, (item.averageScore / Math.max(1, item.maxScore)) * 100)}%`,
+                                backgroundColor:
+                                  (item.averageScore / Math.max(1, item.maxScore)) >= 0.6 ? '#10b981' : '#f59e0b',
                               }}
                             />
                           </div>
@@ -803,13 +816,23 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
               {/* Gráfico 4: Rendimento Individual por Aluno */}
               {(() => {
                 const hasClassAverage = analytics.classSummary.gradedCount > 0;
-                const classAvgScore = Math.max(0, Math.min(100, analytics.classSummary.averageScore));
+                const classAvgScore = Math.max(
+                  0,
+                  Math.min(examMaxScore, analytics.classSummary.averageScore)
+                );
+                const classAvgPct = Math.max(
+                  0,
+                  Math.min(100, (classAvgScore / Math.max(1, examMaxScore)) * 100)
+                );
+                const val30 = Math.round(examMaxScore * 0.3 * 10) / 10;
+                const val50 = Math.round(examMaxScore * 0.5 * 10) / 10;
+                const val70 = Math.round(examMaxScore * 0.7 * 10) / 10;
                 const referenceLines = [
                   {
                     id: 'ref-30',
                     value: 30,
-                    shortLabel: '30',
-                    legendLabel: '30 pts (Crítico)',
+                    shortLabel: isScale100 ? '30' : String(val30),
+                    legendLabel: isScale100 ? '30 pts (Crítico)' : `${val30} pts (30% Crítico)`,
                     lineClass: 'border-l border-dashed border-rose-500/80',
                     swatchClass: 'border-t-2 border-dashed border-rose-500',
                     textClass: 'text-rose-500',
@@ -817,8 +840,8 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                   {
                     id: 'ref-50',
                     value: 50,
-                    shortLabel: '50',
-                    legendLabel: '50 pts (Atenção)',
+                    shortLabel: isScale100 ? '50' : String(val50),
+                    legendLabel: isScale100 ? '50 pts (Atenção)' : `${val50} pts (50% Atenção)`,
                     lineClass: 'border-l border-dashed border-amber-500/85',
                     swatchClass: 'border-t-2 border-dashed border-amber-500',
                     textClass: 'text-amber-500',
@@ -826,8 +849,8 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                   {
                     id: 'ref-70',
                     value: 70,
-                    shortLabel: '70',
-                    legendLabel: '70 pts (Bom)',
+                    shortLabel: isScale100 ? '70' : String(val70),
+                    legendLabel: isScale100 ? '70 pts (Bom)' : `${val70} pts (70% Bom)`,
                     lineClass: 'border-l border-dashed border-emerald-500/80',
                     swatchClass: 'border-t-2 border-dashed border-emerald-500',
                     textClass: 'text-emerald-500',
@@ -898,7 +921,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                         {hasClassAverage && (
                           <div
                             className="absolute top-0 -translate-x-1/2 whitespace-nowrap px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-sky-500 font-bold text-[9.5px] leading-none"
-                            style={{ left: `clamp(8%, ${classAvgScore}%, 92%)` }}
+                            style={{ left: `clamp(8%, ${classAvgPct}%, 92%)` }}
                             title={`Média real da turma: ${classAvgScore.toFixed(1)} pts`}
                           >
                             Média {classAvgScore.toFixed(1)}
@@ -914,7 +937,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                             {ref.shortLabel}
                           </span>
                         ))}
-                        <span className="absolute bottom-0.5 right-0 text-[var(--text-muted)]">100</span>
+                        <span className="absolute bottom-0.5 right-0 text-[var(--text-muted)]">{examMaxScore}</span>
                       </div>
                       <div className="col-span-2 text-right font-sans font-bold text-[var(--text-muted)] uppercase pb-0.5">
                         Nota
@@ -939,7 +962,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                           {hasClassAverage && (
                             <div
                               className="absolute top-0 bottom-0 w-0 border-l-2 border-dashed border-sky-500"
-                              style={{ left: `${classAvgScore}%` }}
+                              style={{ left: `${classAvgPct}%` }}
                             />
                           )}
                         </div>
@@ -948,7 +971,8 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
 
                       {sortedAllRows.map((row, idx) => {
                         const score = row.totalScore ?? 0;
-                        const tier = getGradeColorTier(score);
+                        const scorePct = (score / Math.max(1, examMaxScore)) * 100;
+                        const tier = getGradeColorTier(score, examMaxScore);
                         const barColor = !row.delivered
                           ? '#52525b'
                           : !row.graded
@@ -988,7 +1012,7 @@ export const ExamResultsAnalyticsModal: React.FC<ExamResultsAnalyticsModalProps>
                               <div
                                 className="h-full rounded-full transition-all duration-300"
                                 style={{
-                                  width: `${row.graded ? Math.min(100, Math.max(2, score)) : 0}%`,
+                                  width: `${row.graded ? Math.min(100, Math.max(2, scorePct)) : 0}%`,
                                   backgroundColor: barColor,
                                 }}
                               />

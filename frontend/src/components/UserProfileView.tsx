@@ -1372,6 +1372,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                   const isPublished = Boolean(sub.gradePublished);
                   const numericGrade =
                     typeof sub.grade === 'number' && Number.isFinite(sub.grade) ? sub.grade : 0;
+                  const subMaxScore = sub.autoGradeDetails?.maxScore ?? sub.examMaxScore ?? 100;
                   const strictnessMeta =
                     AUTO_GRADE_STRICTNESS_META[sub.autoGradeDetails?.strictness || 'normal'];
 
@@ -1419,10 +1420,11 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                             <>
                               <span
                                 className={`px-3 py-1 rounded-xl text-xs sm:text-sm font-black border tabular-nums ${getGradeBadgeClasses(
-                                  numericGrade
+                                  numericGrade,
+                                  subMaxScore
                                 )}`}
                               >
-                                {numericGrade.toFixed(1)} / 100 pts
+                                {numericGrade.toFixed(1)} / {subMaxScore} pts
                               </span>
                               <button
                                 type="button"

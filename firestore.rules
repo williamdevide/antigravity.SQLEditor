@@ -54,6 +54,7 @@ rules_version = '2';
 //   - activeExamTimeoutPolicy: string (opcional/null, 'extra_time' | 'auto_close') - Política ao esgotar o cronômetro
 //   - activeExamRequireScreenCapture: bool (opcional/null) - Solicita captura de tela híbrida
 //   - activeExamTotalQuestions: number (opcional/null, 0 a 500) - Total de questões da avaliação ativa
+//   - activeExamMaxScore: number (opcional/null, > 0 e <= 10000) - Nota máxima configurada para a avaliação ativa
 //   - activeExamEndedAt: string (tamanho até 50) ou timestamp (opcional/null) - Timestamp de encerramento manual
 //   - lastEndedExamSessionId: string (opcional/null, tamanho até 128) - Última sessão de avaliação encerrada
 //   - examAutoOpenScriptIds: list (opcional/null, máx 50 elementos) - Lista de IDs de scripts de avaliação abertos automaticamente para os alunos
@@ -120,6 +121,7 @@ rules_version = '2';
 //   - examSessionLabel: string (opcional/null, tamanho até 150) - Rótulo da sessão de avaliação vinculada
 //   - submissionVersion: number (opcional/null) - Versão sequencial da entrega de avaliação
 //   - isLatestSubmission: bool (opcional/null) - Indica se é a versão mais recente da entrega
+//   - examMaxScore: number (opcional/null, > 0 e <= 10000) - Nota máxima configurada para a avaliação
 //   - createdAt: string (obrigatório, tamanho até 50) - Data ISO de criação (imutável)
 //   - updatedAt: string (obrigatório, tamanho até 50) - Data ISO da última atualização
 //   - id: string (opcional, tamanho até 128) - ID do documento
@@ -229,6 +231,11 @@ rules_version = '2';
 //   - hours: map (opcional, máx 24 chaves) - Sub-contadores por hora ('00'..'23')
 //   - byFeature: map (opcional, máx 40 chaves) - Sub-contadores por funcionalidade
 //   - updatedAt: string (opcional, tamanho até 64) - Data ISO da última atualização
+//
+// 12. Coleção: system_config/{configId} (Configurações Globais do Sistema)
+// Document ID: Identificador da configuração (ex: 'grading_criteria')
+// Campos:
+//   - Mapa de configuração (máx 30 chaves) - Critérios de avaliação e parâmetros globais administrados exclusivamente por Admin
 //
 // ===============================================================
 
@@ -368,6 +375,7 @@ service cloud.firestore {
         (!('activeExamTimeoutPolicy' in data) || data.activeExamTimeoutPolicy == null || (data.activeExamTimeoutPolicy is string && (data.activeExamTimeoutPolicy in ['extra_time', 'auto_close']))) &&
         (!('activeExamRequireScreenCapture' in data) || data.activeExamRequireScreenCapture == null || data.activeExamRequireScreenCapture is bool) &&
         (!('activeExamTotalQuestions' in data) || data.activeExamTotalQuestions == null || ((data.activeExamTotalQuestions is int || data.activeExamTotalQuestions is float) && data.activeExamTotalQuestions >= 0 && data.activeExamTotalQuestions <= 500)) &&
+        (!('activeExamMaxScore' in data) || data.activeExamMaxScore == null || ((data.activeExamMaxScore is int || data.activeExamMaxScore is float) && data.activeExamMaxScore > 0 && data.activeExamMaxScore <= 10000)) &&
         (!('activeExamEndedAt' in data) || data.activeExamEndedAt == null || (data.activeExamEndedAt is string && data.activeExamEndedAt.size() <= 50) || data.activeExamEndedAt is timestamp) &&
         (!('lastEndedExamSessionId' in data) || data.lastEndedExamSessionId == null || (data.lastEndedExamSessionId is string && data.lastEndedExamSessionId.size() <= 128)) &&
         (!('examAutoOpenScriptIds' in data) || data.examAutoOpenScriptIds == null || (data.examAutoOpenScriptIds is list && data.examAutoOpenScriptIds.size() <= 50)) &&
@@ -407,6 +415,7 @@ service cloud.firestore {
         (!('examSessionLabel' in data) || data.examSessionLabel == null || (data.examSessionLabel is string && data.examSessionLabel.size() <= 150)) &&
         (!('submissionVersion' in data) || data.submissionVersion == null || data.submissionVersion is int || data.submissionVersion is number) &&
         (!('isLatestSubmission' in data) || data.isLatestSubmission == null || data.isLatestSubmission is bool) &&
+        (!('examMaxScore' in data) || data.examMaxScore == null || ((data.examMaxScore is int || data.examMaxScore is float) && data.examMaxScore > 0 && data.examMaxScore <= 10000)) &&
         (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 128));
     }
 
@@ -438,7 +447,8 @@ service cloud.firestore {
           'CLASS_STUDENT_APPROVED',
           'CLASS_STUDENT_REMOVED',
           'ROLE_CHANGED',
-          'USER_DELETED'
+          'USER_DELETED',
+          'GRADING_CRITERIA_UPDATED'
         ]) &&
         data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
         data.authorName is string && data.authorName.size() <= 100 &&
@@ -1074,6 +1084,17 @@ service cloud.firestore {
 
       // Exclusão: exclusivamente Administradores
       allow delete: if isAuthenticated() && isAdmin();
+    }
+
+    // ===============================================================
+    // Coleção: system_config/{configId} (Configurações Globais do Sistema)
+    // ===============================================================
+    match /system_config/{configId} {
+      // Leitura: todos os usuários autenticados (docentes e alunos leem critérios de correção de forma transparente)
+      allow get, list: if isAuthenticated();
+
+      // Criação, Atualização e Exclusão: exclusivamente Administradores (com limite de 30 chaves para escrita)
+      allow create, update, delete: if isAdmin() && (request.method == 'delete' || (request.resource.data is map && request.resource.data.size() <= 30));
     }
 
     // ===============================================================

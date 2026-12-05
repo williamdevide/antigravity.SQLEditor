@@ -115,30 +115,32 @@ export function sortStudentResultRows(
 }
 
 /**
- * Classifica a nota (0–100) em faixas de cor:
- * - >= 70: verde ('high')
- * - >= 50 e < 70: amarelo ('medium')
- * - < 50: vermelho ('low')
+ * Classifica a nota proporcionalmente em relação à pontuação máxima da prova:
+ * - >= 70%: verde ('high')
+ * - >= 50% e < 70%: amarelo ('medium')
+ * - < 50%: vermelho ('low')
  */
-export function getGradeColorTier(score: number): GradeColorTier {
-  const safe = Number.isFinite(score) ? score : 0;
-  if (safe >= 70) return 'high';
-  if (safe >= 50) return 'medium';
+export function getGradeColorTier(score: number, maxScore = 100): GradeColorTier {
+  const safeMax = Number.isFinite(maxScore) && maxScore > 0 ? maxScore : 100;
+  const safeScore = Number.isFinite(score) ? score : 0;
+  const pct = (safeScore / safeMax) * 100;
+  if (pct >= 70) return 'high';
+  if (pct >= 50) return 'medium';
   return 'low';
 }
 
 /**
- * Retorna classes Tailwind padronizadas para badges de nota conforme a faixa (>=70, >=50, <50).
+ * Retorna classes Tailwind padronizadas para badges de nota conforme a faixa proporcional (>=70%, >=50%, <50%).
  */
-export function getGradeBadgeClasses(score: number): string {
-  const tier = getGradeColorTier(score);
+export function getGradeBadgeClasses(score: number, maxScore = 100): string {
+  const tier = getGradeColorTier(score, maxScore);
   if (tier === 'high') {
     return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35';
   }
   if (tier === 'medium') {
     return 'bg-amber-500/15 text-amber-300 border-amber-500/35';
   }
-  return 'bg-rose-500/15 text-rose-400 border-rose-500/35';
+  return 'bg-rose-500/15 text-rose-400 border-rose-500/30';
 }
 
 /**
@@ -190,6 +192,7 @@ export function computeExamAnalytics(
   proc: ExamProcessForAnalytics,
   approvedMembers: ClassMemberItem[]
 ): ExamAnalyticsSummary {
+  const examMaxScore = proc.maxScore > 0 ? proc.maxScore : 100;
   // Descobre todas as questões registradas nas entregas corrigidas
   const questionMap = new Map<string, number>();
   proc.studentGroups.forEach((grp) => {
@@ -198,7 +201,7 @@ export function computeExamAnalytics(
       const label = it.label || `Questão ${idx + 1}`;
       if (!questionMap.has(label)) {
         const defaultMax =
-          items.length > 0 ? Math.round((100 / items.length) * 10) / 10 : 100;
+          items.length > 0 ? Math.round((examMaxScore / items.length) * 100) / 100 : examMaxScore;
         questionMap.set(label, it.maxPoints ?? defaultMax);
       }
     });
@@ -304,24 +307,58 @@ export function computeExamAnalytics(
         ) / 10;
   const minScore = sortedScores.length > 0 ? sortedScores[0] : 0;
   const maxScore = sortedScores.length > 0 ? sortedScores[sortedScores.length - 1] : 0;
-  const passCount = gradedScores.filter((s) => s >= 60).length;
+  const passThreshold = examMaxScore * 0.6;
+  const passCount = gradedScores.filter((s) => s >= passThreshold).length;
   const passRate =
     gradedScores.length > 0 ? Math.round((passCount / gradedScores.length) * 1000) / 10 : 0;
 
-  const scoreBuckets = [
-    { label: '0 – 29', count: gradedScores.filter((s) => s < 30).length, color: '#ef4444' },
-    {
-      label: '30 – 49',
-      count: gradedScores.filter((s) => s >= 30 && s < 50).length,
-      color: '#f97316',
-    },
-    {
-      label: '50 – 69',
-      count: gradedScores.filter((s) => s >= 50 && s < 70).length,
-      color: '#f59e0b',
-    },
-    { label: '70 – 100', count: gradedScores.filter((s) => s >= 70).length, color: '#10b981' },
-  ];
+  const isDefault100 = Math.abs(examMaxScore - 100) < 0.01;
+  const b30 = Math.round(examMaxScore * 0.3 * 10) / 10;
+  const b50 = Math.round(examMaxScore * 0.5 * 10) / 10;
+  const b70 = Math.round(examMaxScore * 0.7 * 10) / 10;
+  const scoreBuckets = isDefault100
+    ? [
+        { label: '0 – 29', count: gradedScores.filter((s) => s < 30).length, color: '#ef4444' },
+        {
+          label: '30 – 49',
+          count: gradedScores.filter((s) => s >= 30 && s < 50).length,
+          color: '#f97316',
+        },
+        {
+          label: '50 – 69',
+          count: gradedScores.filter((s) => s >= 50 && s < 70).length,
+          color: '#f59e0b',
+        },
+        { label: '70 – 100', count: gradedScores.filter((s) => s >= 70).length, color: '#10b981' },
+      ]
+    : [
+        {
+          label: `0 – ${Math.max(0, b30 - 0.1).toFixed(1)} (0–29%)`,
+          count: gradedScores.filter((s) => (s / examMaxScore) * 100 < 30).length,
+          color: '#ef4444',
+        },
+        {
+          label: `${b30.toFixed(1)} – ${Math.max(b30, b50 - 0.1).toFixed(1)} (30–49%)`,
+          count: gradedScores.filter((s) => {
+            const p = (s / examMaxScore) * 100;
+            return p >= 30 && p < 50;
+          }).length,
+          color: '#f97316',
+        },
+        {
+          label: `${b50.toFixed(1)} – ${Math.max(b50, b70 - 0.1).toFixed(1)} (50–69%)`,
+          count: gradedScores.filter((s) => {
+            const p = (s / examMaxScore) * 100;
+            return p >= 50 && p < 70;
+          }).length,
+          color: '#f59e0b',
+        },
+        {
+          label: `${b70.toFixed(1)} – ${examMaxScore.toFixed(1)} (70–100%)`,
+          count: gradedScores.filter((s) => (s / examMaxScore) * 100 >= 70).length,
+          color: '#10b981',
+        },
+      ];
 
   const questionStats: ExamQuestionAggregate[] = questionHeaders.map((qh, qIdx) => {
     const evals = rows
@@ -381,6 +418,7 @@ export function computeClassAcrossExamsAnalytics(
   sessionId: string;
   label: string;
   startedAt: string;
+  maxScore: number;
   averageScore: number;
   passRate: number;
   gradedCount: number;
@@ -394,6 +432,7 @@ export function computeClassAcrossExamsAnalytics(
         sessionId: proc.id,
         label: proc.label,
         startedAt: proc.startedAt,
+        maxScore: proc.maxScore > 0 ? proc.maxScore : 100,
         averageScore: analytics.classSummary.averageScore,
         passRate: analytics.classSummary.passRate,
         gradedCount: analytics.classSummary.gradedCount,

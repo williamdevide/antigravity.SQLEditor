@@ -21,6 +21,7 @@ import {
 } from '../services/auditService';
 import type { UserProfile, UserRole, SystemEventItem } from '../types';
 import { AdminMonitoringView } from './AdminMonitoringView';
+import { AdminGradingCriteriaView } from './AdminGradingCriteriaView';
 
 interface AdminPanelViewProps {
   onBackToWorkspace: () => void;
@@ -31,9 +32,9 @@ type SortDirection = 'asc' | 'desc';
 
 export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ onBackToWorkspace }) => {
   const { isAdmin, userProfile } = useAuth();
-  const [adminTab, setAdminTab] = useState<'monitoring' | 'users' | 'audit'>(() => {
+  const [adminTab, setAdminTab] = useState<'monitoring' | 'users' | 'audit' | 'grading'>(() => {
     const saved = loadPersistedNavigationState().adminTab;
-    return saved === 'users' || saved === 'audit' ? saved : 'monitoring';
+    return saved === 'users' || saved === 'audit' || saved === 'grading' ? saved : 'monitoring';
   });
   const [editingNameUserUid, setEditingNameUserUid] = useState<string | null>(null);
   const [editingNameValue, setEditingNameValue] = useState('');
@@ -494,12 +495,35 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ onBackToWorkspac
               {systemEvents.length}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setAdminTab('grading')}
+            className={`px-4 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+              adminTab === 'grading'
+                ? 'bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-[0_0_15px_rgba(245,158,11,0.3)]'
+                : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-color)]'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[18px]">tune</span>
+            <span>Critérios &amp; Pedágios</span>
+          </button>
         </div>
 
         {/* ========================================================= */}
         {/* ABA 0: MONITORAMENTO & FIREBASE (WEB + MOBILE-FIRST)      */}
         {/* ========================================================= */}
         {adminTab === 'monitoring' && <AdminMonitoringView />}
+
+        {/* ========================================================= */}
+        {/* ABA EXTRA: CRITÉRIOS & PEDÁGIOS DE CORREÇÃO (ADMIN)       */}
+        {/* ========================================================= */}
+        {adminTab === 'grading' && (
+          <AdminGradingCriteriaView
+            adminUser={userProfile}
+            onConfigSaved={loadAuditEvents}
+          />
+        )}
 
         {/* ========================================================= */}
         {/* ABA 1: GESTÃO DE USUÁRIOS & PROFESSORES                   */}

@@ -19,7 +19,7 @@ export interface PersistedNavigationState {
   activeView?: ActiveView;
   workspaceLayoutMode?: 'editor' | 'split' | 'der';
   profileTab?: 'details' | 'scripts' | 'exams';
-  adminTab?: 'monitoring' | 'users' | 'audit';
+  adminTab?: 'monitoring' | 'users' | 'audit' | 'grading';
   myClassTab?: 'chat' | 'grades';
   teacher?: PersistedTeacherNavigation;
 }

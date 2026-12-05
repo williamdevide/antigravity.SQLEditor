@@ -19,6 +19,7 @@ import {
   buildDefaultExamSessionLabel,
   getClassExamSessions,
   updateExamSessionLabel,
+  updateExamSessionMaxScore,
   deleteExamSession,
   subscribeToClassExamSessions,
   standardizeClassStudentNames,
@@ -49,6 +50,11 @@ import {
   isIndividualGradedSubmission,
   summarizeExamGradingStrictness,
 } from '../services/autoGraderService';
+import {
+  getCachedGradingCriteriaConfigSync,
+  getGradingCriteriaConfig,
+} from '../services/gradingConfigService';
+import { computeQuestionWeight, formatScorePoints } from '../utils/gradingCriteriaConfig';
 import {
   logExamAuditEvent,
   subscribeToClassExamLogs,
@@ -123,6 +129,7 @@ import type {
   AutoGradeStrictness,
   ExamSessionItem,
   ExamAuditLogItem,
+  GradingCriteriaConfigDoc,
 } from '../types';
 
 interface TeacherPanelViewProps {
@@ -179,6 +186,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   const [examTimeoutPolicyInput, setExamTimeoutPolicyInput] = useState<'extra_time' | 'auto_close'>('extra_time');
   const [examRequireScreenCaptureInput, setExamRequireScreenCaptureInput] = useState<boolean>(false);
   const [examTotalQuestionsInput, setExamTotalQuestionsInput] = useState<number>(0);
+  const [examMaxScoreInput, setExamMaxScoreInput] = useState<number>(100);
   const [examAutoOpenScriptIds, setExamAutoOpenScriptIds] = useState<string[]>([]);
   const [modeChangeError, setModeChangeError] = useState<string | null>(null);
   const [isChangingMode, setIsChangingMode] = useState(false);
@@ -262,7 +270,11 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
   >({});
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingSessionLabel, setEditingSessionLabel] = useState('');
+  const [editingSessionMaxScore, setEditingSessionMaxScore] = useState<number>(100);
   const [isSavingSessionLabel, setIsSavingSessionLabel] = useState(false);
+  const [liveGradingConfig, setLiveGradingConfig] = useState<GradingCriteriaConfigDoc>(
+    () => getCachedGradingCriteriaConfigSync()
+  );
   const [submissions, setSubmissions] = useState<SavedScriptItem[]>([]);
   const [isLoadingSubmissions, setIsLoadingSubmissions] = useState(false);
   const [viewingSubmission, setViewingSubmission] = useState<SavedScriptItem | null>(null);
@@ -447,6 +459,19 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
     }
   }, []);
 
+  // Carrega critérios e pedágios globais configurados pelo Administrador
+  useEffect(() => {
+    let mounted = true;
+    getGradingCriteriaConfig()
+      .then((cfg) => {
+        if (mounted) setLiveGradingConfig(cfg);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   // Carrega alunos disponíveis na plataforma (sem turma)
   const loadAvailableStudents = useCallback(async () => {
     try {
@@ -615,6 +640,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         selectedExams.length > 0 ? selectedExams : classExamMaterials
       );
       setExamTotalQuestionsInput(detectedQ);
+      setExamMaxScoreInput(selectedClass?.activeExamMaxScore || 100);
       setExamTimeoutPolicyInput('extra_time');
       setExamRequireScreenCaptureInput(false);
       setPendingModeChange({ mode, applyAll });
@@ -635,6 +661,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
             examTimeoutPolicy: examTimeoutPolicyInput,
             examRequireScreenCapture: examRequireScreenCaptureInput,
             examTotalQuestions: examTotalQuestionsInput > 0 ? examTotalQuestionsInput : null,
+            examMaxScore: examMaxScoreInput > 0 ? examMaxScoreInput : 100,
           }
         : {
             previousExamSessionId: selectedClass.activeExamSessionId || null,
@@ -1835,7 +1862,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
         startedAt: selectedClass.activeExamStartedAt || new Date().toISOString(),
         endedAt: null,
         durationMinutes: selectedClass.activeExamDurationMinutes || null,
-        maxScore: 100,
+        maxScore: selectedClass.activeExamMaxScore || 100,
         isLegacy: false,
         submissions: [],
       });
@@ -1852,7 +1879,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
           startedAt: sub.submittedAt || sub.createdAt,
           endedAt: sub.submittedAt || sub.createdAt,
           durationMinutes: null,
-          maxScore: 100,
+          maxScore: sub.autoGradeDetails?.maxScore ?? sub.examMaxScore ?? 100,
           isLegacy: true,
           submissions: [],
         });
@@ -2222,17 +2249,21 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
             sub.autoGradeDetails.questionCuts.length > 0 &&
             (batchGradeScope !== 'regrade_all' || preserveManualCutsInBatch)
         );
+        const procMaxScore = proc.maxScore > 0 ? proc.maxScore : 100;
         const details = autoGradeStudentSubmission({
           studentSql: sub.content,
           answerKeySql: batchGradeAnswerKeySql,
           setupDatabaseScripts: classDbMaterials.map((d) => d.content),
           strictness: batchGradeStrictness,
+          maxScore: procMaxScore,
+          criteriaConfig: liveGradingConfig,
           gradingOrigin: 'batch',
           ...(keepManualCuts ? { customQuestionCuts: sub.autoGradeDetails!.questionCuts } : {}),
           examTemplateSql: selectedBatchExam?.content || '',
         });
         await gradeExamSubmission(sub.id, {
           grade: details.score,
+          examMaxScore: procMaxScore,
           teacherFeedback: batchFeedbackText,
           gradedBy: user.uid,
           gradePublished: false,
@@ -3690,7 +3721,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                 Avaliações Criadas na Turma ({mergedExamProcesses.length})
                               </h4>
                               <p className="text-[10px] text-[var(--text-muted)]">
-                                Atualização em tempo real • Pontuação máxima padrão: <strong className="text-purple-300">100 pts</strong> (peso igual por questão)
+                                Atualização em tempo real • Pontuação máxima configurável por avaliação (padrão <strong className="text-purple-300">100 pts</strong>, peso igual por questão = Total ÷ Questões)
                               </p>
                             </div>
                           </div>
@@ -3732,7 +3763,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                               Nenhum processo de avaliação iniciado nesta turma ainda.
                             </p>
                             <p className="text-[11px] text-[var(--text-muted)]">
-                              Clique em <strong>Avaliação</strong> na barra de modos acima para criar e aplicar uma prova aos alunos (nota máxima automática de 100 pontos).
+                              Clique em <strong>Avaliação</strong> na barra de modos acima para definir a pontuação máxima, criar e aplicar uma prova aos alunos.
                             </p>
                           </div>
                         ) : (
@@ -3761,9 +3792,23 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                             maxLength={120}
                                             value={editingSessionLabel}
                                             onChange={(e) => setEditingSessionLabel(e.target.value)}
-                                            className="flex-1 min-w-[200px] px-2.5 py-1 rounded-lg bg-[var(--bg-primary)] border border-purple-400 text-xs font-bold text-[var(--text-primary)] focus:outline-none"
+                                            className="flex-1 min-w-[180px] px-2.5 py-1 rounded-lg bg-[var(--bg-primary)] border border-purple-400 text-xs font-bold text-[var(--text-primary)] focus:outline-none"
                                             placeholder="Tag da avaliação..."
                                           />
+                                          <label className="inline-flex items-center gap-1 bg-[var(--bg-primary)] border border-amber-500/40 rounded-lg px-2 py-1 text-[11px] font-bold text-amber-300">
+                                            <span>Máx (pts):</span>
+                                            <input
+                                              type="number"
+                                              min={1}
+                                              max={10000}
+                                              step="any"
+                                              value={editingSessionMaxScore}
+                                              onChange={(e) =>
+                                                setEditingSessionMaxScore(Math.max(1, Number(e.target.value) || 100))
+                                              }
+                                              className="w-16 bg-transparent text-xs font-mono font-black text-[var(--text-primary)] focus:outline-none text-center"
+                                            />
+                                          </label>
                                           <button
                                             type="button"
                                             disabled={isSavingSessionLabel}
@@ -3771,16 +3816,37 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                               if (!selectedClass) return;
                                               try {
                                                 setIsSavingSessionLabel(true);
-                                                await updateExamSessionLabel(
-                                                  proc.id,
-                                                  selectedClass.id,
-                                                  editingSessionLabel,
-                                                  proc.status === 'active'
-                                                );
+                                                const cleanLabel = editingSessionLabel.trim();
+                                                const labelChanged = cleanLabel !== proc.label;
+                                                const maxScoreChanged =
+                                                  Math.abs((editingSessionMaxScore || 100) - (proc.maxScore || 100)) > 0.005;
+
+                                                if (labelChanged) {
+                                                  await updateExamSessionLabel(
+                                                    proc.id,
+                                                    selectedClass.id,
+                                                    editingSessionLabel,
+                                                    proc.status === 'active'
+                                                  );
+                                                }
+                                                let savedMaxScore = proc.maxScore || 100;
+                                                if (maxScoreChanged) {
+                                                  savedMaxScore = await updateExamSessionMaxScore(
+                                                    proc.id,
+                                                    selectedClass.id,
+                                                    editingSessionMaxScore,
+                                                    proc.status === 'active'
+                                                  );
+                                                }
+
                                                 setExamSessions((prev) =>
                                                   prev.map((s) =>
                                                     s.id === proc.id
-                                                      ? { ...s, label: editingSessionLabel.trim() }
+                                                      ? {
+                                                          ...s,
+                                                          ...(labelChanged ? { label: cleanLabel } : {}),
+                                                          ...(maxScoreChanged ? { maxScore: savedMaxScore } : {}),
+                                                        }
                                                       : s
                                                   )
                                                 );
@@ -3789,27 +3855,39 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                     curr
                                                       ? {
                                                           ...curr,
-                                                          activeExamSessionLabel: editingSessionLabel.trim(),
+                                                          ...(labelChanged ? { activeExamSessionLabel: cleanLabel } : {}),
+                                                          ...(maxScoreChanged ? { activeExamMaxScore: savedMaxScore } : {}),
                                                         }
                                                       : null
                                                   );
                                                 }
-                                                await logExamAuditEvent({
-                                                  classId: selectedClass.id,
-                                                  action: 'EXAM_RENAMED',
-                                                  actorUid: actorInfo.uid,
-                                                  actorName: actorInfo.name,
-                                                  actorEmail: actorInfo.email,
-                                                  examSessionId: proc.id,
-                                                  examSessionLabel: editingSessionLabel.trim(),
-                                                  details: `Avaliação renomeada de "${proc.label}" para "${editingSessionLabel.trim()}".`,
-                                                });
+                                                if (labelChanged || maxScoreChanged) {
+                                                  await logExamAuditEvent({
+                                                    classId: selectedClass.id,
+                                                    action: 'EXAM_RENAMED',
+                                                    actorUid: actorInfo.uid,
+                                                    actorName: actorInfo.name,
+                                                    actorEmail: actorInfo.email,
+                                                    examSessionId: proc.id,
+                                                    examSessionLabel: cleanLabel || proc.label,
+                                                    details: `Avaliação "${proc.label}" atualizada${
+                                                      labelChanged ? ` (novo nome: "${cleanLabel}")` : ''
+                                                    }${
+                                                      maxScoreChanged ? ` (pontuação máxima: ${savedMaxScore} pts)` : ''
+                                                    }.`,
+                                                  });
+                                                }
                                                 setEditingSessionId(null);
-                                                showFeedback('success', 'Tag da avaliação atualizada!');
+                                                showFeedback(
+                                                  'success',
+                                                  maxScoreChanged
+                                                    ? `Avaliação atualizada para ${savedMaxScore} pts! Recorrija as entregas caso queira recalcular notas na nova escala.`
+                                                    : 'Tag da avaliação atualizada!'
+                                                );
                                               } catch (err: any) {
                                                 showFeedback(
                                                   'error',
-                                                  'Erro ao renomear avaliação: ' + (err?.message || 'Erro')
+                                                  'Erro ao atualizar avaliação: ' + (err?.message || 'Erro')
                                                 );
                                               } finally {
                                                 setIsSavingSessionLabel(false);
@@ -3851,9 +3929,22 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                               Corrigida ✓
                                             </span>
                                           )}
-                                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                          <button
+                                            type="button"
+                                            disabled={proc.isLegacy}
+                                            onClick={() => {
+                                              if (proc.isLegacy) return;
+                                              setEditingSessionId(proc.id);
+                                              setEditingSessionLabel(proc.label);
+                                              setEditingSessionMaxScore(proc.maxScore || 100);
+                                            }}
+                                            title={proc.isLegacy ? 'Avaliação legada (100 pts)' : 'Clique para alterar a pontuação máxima desta avaliação'}
+                                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 ${
+                                              !proc.isLegacy ? 'hover:bg-amber-500/25 cursor-pointer' : ''
+                                            }`}
+                                          >
                                             Máx: {proc.maxScore} pts
-                                          </span>
+                                          </button>
                                           {proc.gradingCriterionSummary && (
                                             <span
                                               className={`px-2 py-0.5 rounded-full text-[10px] font-bold border inline-flex items-center gap-1 ${proc.gradingCriterionSummary.badgeClass}`}
@@ -3906,6 +3997,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                           onClick={() => {
                                             setEditingSessionId(proc.id);
                                             setEditingSessionLabel(proc.label);
+                                            setEditingSessionMaxScore(proc.maxScore || 100);
                                           }}
                                           className="px-2.5 py-1 rounded-lg bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-purple-300 text-[11px] font-semibold cursor-pointer flex items-center gap-1"
                                           title="Editar tag/nome desta avaliação"
@@ -4188,7 +4280,9 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                 <tr>
                                   <th className="px-3 py-2.5">Aluno</th>
                                   <th className="px-3 py-2.5">Entrega / Data</th>
-                                  <th className="px-3 py-2.5 whitespace-nowrap">Nota (0–100)</th>
+                                  <th className="px-3 py-2.5 whitespace-nowrap">
+                                    Nota (0–{activeSelectedExamProcess.maxScore || 100})
+                                  </th>
                                   <th className="px-3 py-2.5 text-right whitespace-nowrap">Ações &amp; Correção</th>
                                 </tr>
                               </thead>
@@ -4247,14 +4341,21 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                           </div>
                                         </td>
                                         <td className="px-3 py-2.5 whitespace-nowrap">
-                                          {graded ? (
+                                          {graded ? (() => {
+                                            const subMax =
+                                              sub.autoGradeDetails?.maxScore ??
+                                              sub.examMaxScore ??
+                                              activeSelectedExamProcess.maxScore ??
+                                              100;
+                                            return (
                                             <div className="inline-flex items-center gap-1 flex-wrap">
                                               <span
                                                 className={`inline-flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded-lg text-[10.5px] font-black border ${getGradeBadgeClasses(
-                                                  Number(sub.grade)
+                                                  Number(sub.grade),
+                                                  subMax
                                                 )}`}
                                               >
-                                                <span>{Number(sub.grade).toFixed(1)} / 100</span>
+                                                <span>{formatScorePoints(Number(sub.grade))} / {subMax}</span>
                                                 <span className="text-[9px] font-bold opacity-85 uppercase tracking-tight">
                                                   {sub.gradePublished ? '✓' : 'Rascunho'}
                                                 </span>
@@ -4278,7 +4379,8 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                 </span>
                                               )}
                                             </div>
-                                          ) : (
+                                            );
+                                          })() : (
                                             <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-lg text-[10.5px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35">
                                               Em correção
                                             </span>
@@ -4417,18 +4519,26 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                                                 </div>
                                               </td>
                                               <td className="px-3 py-2 whitespace-nowrap">
-                                                {extraGraded ? (
+                                                {extraGraded ? (() => {
+                                                  const extraMax =
+                                                    extraSub.autoGradeDetails?.maxScore ??
+                                                    extraSub.examMaxScore ??
+                                                    activeSelectedExamProcess.maxScore ??
+                                                    100;
+                                                  return (
                                                   <span
                                                     className={`inline-flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded-lg text-[10.5px] font-black border ${getGradeBadgeClasses(
-                                                      Number(extraSub.grade)
+                                                      Number(extraSub.grade),
+                                                      extraMax
                                                     )}`}
                                                   >
-                                                    <span>{Number(extraSub.grade).toFixed(1)} / 100</span>
+                                                    <span>{formatScorePoints(Number(extraSub.grade))} / {extraMax}</span>
                                                     <span className="text-[9px] font-bold opacity-85 uppercase">
                                                       {extraSub.gradePublished ? '✓' : 'Rascunho'}
                                                     </span>
                                                   </span>
-                                                ) : (
+                                                  );
+                                                })() : (
                                                   <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-lg text-[10.5px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35">
                                                     Em correção
                                                   </span>
@@ -5824,11 +5934,48 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                   ))}
                 </div>
               </div>
-              <div className="mt-1.5 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-center gap-2">
-                <span className="material-symbols-outlined text-[15px] text-amber-400">calculate</span>
-                <span>
-                  Pontuação máxima padrão: <strong>100 pontos</strong> (cada questão recebe peso idêntico proporcional a 100 / Nº de questões).
-                </span>
+              <div className="mt-2 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2 text-left">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold text-amber-200 flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[15px] text-amber-400">calculate</span>
+                    <span>Pontuação Total da Avaliação (pts):</span>
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={1}
+                      max={10000}
+                      step="any"
+                      value={examMaxScoreInput}
+                      onChange={(e) =>
+                        setExamMaxScoreInput(Math.max(1, Math.min(10000, Number(e.target.value) || 100)))
+                      }
+                      className="w-20 px-2.5 py-1 rounded-lg bg-[var(--bg-surface)] border border-amber-500/40 text-xs font-mono font-black text-[var(--text-primary)] text-center focus:outline-none focus:border-amber-400"
+                    />
+                    {[10, 20, 50, 100].map((presetPts) => (
+                      <button
+                        key={presetPts}
+                        type="button"
+                        onClick={() => setExamMaxScoreInput(presetPts)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-all ${
+                          Math.abs(examMaxScoreInput - presetPts) < 0.01
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                        }`}
+                      >
+                        {presetPts} pts
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="text-[10.5px] text-amber-100/90 leading-snug">
+                  Cada questão recebe peso idêntico: <strong>{examMaxScoreInput || 100} ÷ {examTotalQuestionsInput > 0 ? examTotalQuestionsInput : 'Nº de questões'}</strong>
+                  {examTotalQuestionsInput > 0 && (
+                    <span>
+                      {' '}= <strong className="font-mono">{formatScorePoints(computeQuestionWeight(examMaxScoreInput || 100, examTotalQuestionsInput))} pts/questão</strong>
+                    </span>
+                  )}.
+                </p>
               </div>
             </div>
 
@@ -6618,6 +6765,14 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
           allStudentSubmissions={submissions}
           classExams={classExamMaterials}
           classDatabaseScripts={classDbMaterials}
+          examMaxScore={
+            viewingSubmission.autoGradeDetails?.maxScore ??
+            viewingSubmission.examMaxScore ??
+            mergedExamProcesses.find((p) => p.id === (viewingSubmission.examSessionId || '__legacy__'))?.maxScore ??
+            activeSelectedExamProcess?.maxScore ??
+            100
+          }
+          criteriaConfig={liveGradingConfig}
           teacherUid={user.uid}
           onClose={() => setViewingSubmission(null)}
           onViewOriginal={(subToInspect) => setViewingOriginalSubmission(subToInspect)}
@@ -6683,12 +6838,12 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                 examSessionId: existingTarget.examSessionId || null,
                 examSessionLabel: existingTarget.examSessionLabel || null,
                 submissionId,
-                details: `${wasPreviouslyGraded ? 'Correção editada' : 'Correção salva'} para ${formatStudentDisplayName(existingTarget.authorName, existingTarget.authorEmail)}: ${grade.toFixed(1)}/100 (${gradePublished ? 'Publicada' : 'Rascunho'}).`,
+                details: `${wasPreviouslyGraded ? 'Correção editada' : 'Correção salva'} para ${formatStudentDisplayName(existingTarget.authorName, existingTarget.authorEmail)}: ${formatScorePoints(grade)}/${autoGradeDetails?.maxScore ?? existingTarget.examMaxScore ?? 100} (${gradePublished ? 'Publicada' : 'Rascunho'}).`,
               });
             }
             showFeedback(
               'success',
-              `Nota ${grade.toFixed(1)} / 100 salva${gradePublished ? ' e publicada para o aluno' : ''}!`
+              `Nota ${formatScorePoints(grade)} / ${autoGradeDetails?.maxScore ?? existingTarget.examMaxScore ?? 100} salva${gradePublished ? ' e publicada para o aluno' : ''}!`
             );
           }}
         />
@@ -6700,6 +6855,14 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
           submission={viewingOriginalSubmission}
           classExams={classExamMaterials}
           classDatabaseScripts={classDbMaterials}
+          examMaxScore={
+            viewingOriginalSubmission.autoGradeDetails?.maxScore ??
+            viewingOriginalSubmission.examMaxScore ??
+            mergedExamProcesses.find((p) => p.id === (viewingOriginalSubmission.examSessionId || '__legacy__'))?.maxScore ??
+            activeSelectedExamProcess?.maxScore ??
+            100
+          }
+          criteriaConfig={liveGradingConfig}
           onClose={() => setViewingOriginalSubmission(null)}
           onOpenPlagiarismForStudent={(stuUid) => {
             const sessId =
@@ -6727,6 +6890,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
             const publishedState = Boolean(targetSub.gradePublished);
             await gradeExamSubmission(targetSub.id, {
               grade: updatedDetails.score,
+              examMaxScore: updatedDetails.maxScore ?? targetSub.examMaxScore ?? 100,
               teacherFeedback: feedbackText,
               gradedBy: user.uid,
               gradePublished: publishedState,
@@ -6756,12 +6920,12 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                 examSessionId: targetSub.examSessionId || null,
                 examSessionLabel: targetSub.examSessionLabel || null,
                 submissionId: targetSub.id,
-                details: `Cortes por questão ${manualFlag ? 'ajustados manualmente' : 'recalculados'} e recorrigidos para ${formatStudentDisplayName(targetSub.authorName, targetSub.authorEmail)}: ${updatedDetails.score.toFixed(1)}/100.`,
+                details: `Cortes por questão ${manualFlag ? 'ajustados manualmente' : 'recalculados'} e recorrigidos para ${formatStudentDisplayName(targetSub.authorName, targetSub.authorEmail)}: ${formatScorePoints(updatedDetails.score)}/${updatedDetails.maxScore ?? 100}.`,
               });
             }
             showFeedback(
               'success',
-              `Cortes aplicados e nota atualizada para ${updatedDetails.score.toFixed(1)} / 100!`
+              `Cortes aplicados e nota atualizada para ${formatScorePoints(updatedDetails.score)} / ${updatedDetails.maxScore ?? 100}!`
             );
           }}
         />
@@ -6812,12 +6976,27 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
       )}
 
       {/* MODAL DE CRITÉRIOS E PEDÁGIOS DE PONTUAÇÃO */}
-      {isCriteriaModalOpen && (
-        <GradingCriteriaModal
-          initialStrictness={batchGradeStrictness}
-          onClose={() => setIsCriteriaModalOpen(false)}
-        />
-      )}
+      {isCriteriaModalOpen && (() => {
+        const targetProc = batchGradeSessionId
+          ? mergedExamProcesses.find((p) => p.id === batchGradeSessionId)
+          : activeSelectedExamProcess;
+        const targetMax = targetProc?.maxScore || selectedClass?.activeExamMaxScore || 100;
+        const targetQ =
+          targetProc?.submissions.find((s) => s.autoGradeDetails?.totalQueries)?.autoGradeDetails
+            ?.totalQueries ||
+          selectedClass?.activeExamTotalQuestions ||
+          10;
+        return (
+          <GradingCriteriaModal
+            initialStrictness={batchGradeStrictness}
+            examMaxScore={targetMax}
+            totalQuestions={targetQ}
+            questionWeight={computeQuestionWeight(targetMax, targetQ)}
+            criteriaConfig={liveGradingConfig}
+            onClose={() => setIsCriteriaModalOpen(false)}
+          />
+        );
+      })()}
 
       {/* MODAL DE CONFIRMAÇÃO: CORRIGIR TODAS / RECORRIGIR EM LOTE */}
       {batchGradeSessionId && (() => {
@@ -7318,7 +7497,9 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                       : 'Este aluno não possui nenhuma avaliação corrigida ainda.'}
                   </div>
                 ) : (
-                  filteredEntries.map(({ proc, sub }) => (
+                  filteredEntries.map(({ proc, sub }) => {
+                    const entryMax = sub.autoGradeDetails?.maxScore ?? sub.examMaxScore ?? proc.maxScore ?? 100;
+                    return (
                     <div
                       key={sub.id}
                       className="p-3.5 rounded-2xl bg-[var(--bg-primary)] border border-[var(--border-color)] flex flex-wrap items-center justify-between gap-3 text-xs"
@@ -7329,10 +7510,11 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                           {isSubmissionGraded(sub) ? (
                             <span
                               className={`inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-lg border text-[10.5px] font-black ${getGradeBadgeClasses(
-                                Number(sub.grade)
+                                Number(sub.grade),
+                                entryMax
                               )}`}
                             >
-                              {Number(sub.grade).toFixed(1)} / 100
+                              {formatScorePoints(Number(sub.grade))} / {entryMax}
                             </span>
                           ) : (
                             <span className="inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/35 text-[10.5px] font-bold">
@@ -7355,7 +7537,8 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
                         {isSubmissionGraded(sub) ? 'Abrir / Editar Correção' : 'Corrigir Agora'}
                       </button>
                     </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>

@@ -79,6 +79,9 @@ const adminAlarmAudio = await import(
 const examBackupSeal = await import(
   pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/examBackupSeal.ts')).href
 );
+const gradingConfigUtils = await import(
+  pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/gradingCriteriaConfig.ts')).href
+);
 const firebaseCostSimulator = await import(
   pathToFileURL(path.join(FRONTEND_DIR, 'src/utils/firebaseCostSimulator.ts')).href
 );
@@ -2324,7 +2327,7 @@ await runTest('20.4 Edição de correção aceita passos decimais de 0.1 em 0.1 
 
   assert.equal(gradingSrc.includes('step="0.5"'), false);
   assert.equal(monitorSrc.includes('step="0.5"'), false);
-  assert.ok((gradingSrc.match(/step="0\.1"/g) || []).length >= 2);
+  assert.ok((gradingSrc.match(/step="(?:0\.1|0\.01|any)"/g) || []).length >= 2);
   assert.ok(monitorSrc.includes('step="0.1"'));
 });
 
@@ -2552,9 +2555,235 @@ await runTest('21.4 ExamGradingModal exibe enunciado, GradingCriteriaModal integ
   assert.ok(gradingSrc.includes('GradingCriteriaModal') && gradingSrc.includes('QuestionCriteriaBadges'));
   assert.ok(reviewSrc.includes('GradingCriteriaModal') && reviewSrc.includes('QuestionCriteriaBadges'));
   assert.ok(teacherSrc.includes('GradingCriteriaModal') && teacherSrc.includes('Critérios &amp; Pedágios'));
-  assert.ok(criteriaSrc.includes('AUTO_GRADE_WEIGHTS_BY_STRICTNESS') && criteriaSrc.includes('Pedágio se errar 100%'));
+  assert.ok(criteriaSrc.includes('GRADING_CRITERION_CATALOG') && criteriaSrc.includes('Configurado pelo Administrador (Somente Leitura)'));
   assert.ok(badgesSrc.includes('c.deductedPoints') && badgesSrc.includes('Desconto total na questão'));
   assert.ok(cssSrc.includes('[class*="bg-amber-950"]') && cssSrc.includes('#FDE68A'));
+});
+
+await runTest('22.1 Modelo dedutivo configurável, contagem único vs por ocorrência e maxScore proporcional', () => {
+  const cfg = gradingConfigUtils.cloneGradingCriteriaConfig(
+    gradingConfigUtils.DEFAULT_GRADING_CRITERIA_CONFIG
+  );
+
+  // Configura cenário exato pedido pelo usuário:
+  // extra_columns = 0.5% único | missing_columns = 0.5% por ocorrência
+  const normalRules = cfg.profiles.normal.rules.map((r) => {
+    if (r.id === 'extra_columns') {
+      return { ...r, enabled: true, weightPercent: 0.5, countingMode: 'unique', maxDeductionPercent: null };
+    }
+    if (r.id === 'missing_columns') {
+      return { ...r, enabled: true, weightPercent: 0.5, countingMode: 'per_occurrence', maxDeductionPercent: null };
+    }
+    return r;
+  });
+  cfg.profiles.normal = { ...cfg.profiles.normal, rules: normalRules };
+
+  const extraRule = normalRules.find((r) => r.id === 'extra_columns');
+  const missRule = normalRules.find((r) => r.id === 'missing_columns');
+  assert.equal(gradingConfigUtils.computeRulePenaltyPercent(extraRule, 2), 0.5);
+  assert.equal(gradingConfigUtils.computeRulePenaltyPercent(missRule, 3), 1.5);
+
+  const setup = [
+    `CREATE TABLE tb_itens (id INT, nome VARCHAR(50), preco DECIMAL(10,2), estoque INT, categoria VARCHAR(30));`,
+    `INSERT INTO tb_itens VALUES (1, 'Teclado', 100, 5, 'Perifericos'), (2, 'Mouse', 50, 8, 'Perifericos');`,
+  ];
+
+  // Gabarito com 2 colunas; aluno retorna 4 colunas (2 excedentes) mas linhas corretas -> perde 0.5% único
+  const answerKeyExtra = `-- Questão 1\nSELECT id, nome FROM tb_itens ORDER BY id;\n`;
+  const studentExtra = `-- Questão 1\nSELECT id, nome, preco, estoque FROM tb_itens ORDER BY id;\n`;
+  const resExtra = autoGrader.autoGradeStudentSubmission({
+    studentSql: studentExtra,
+    answerKeySql: answerKeyExtra,
+    setupDatabaseScripts: setup,
+    strictness: 'normal',
+    maxScore: 20, // Questão vale 20 -> 0.5% de 20 = 0.10 pt -> nota esperada 19.9
+    criteriaConfig: cfg,
+  });
+  assert.equal(resExtra.maxScore, 20);
+  assert.equal(resExtra.items[0].maxPoints, 20);
+  assert.equal(resExtra.score, 19.9, `Esperado 19.9 (0.5% único sobre 20 pts), obteve ${resExtra.score}`);
+
+  // Teste de missing_columns por ocorrência com 3 colunas faltando -> 3 × 0.5% = 1.5% de 100 = 1.50 pt
+  // Alinha outros pesos a 0% para isolar missing_columns
+  const isolatedCfg = gradingConfigUtils.cloneGradingCriteriaConfig(cfg);
+  isolatedCfg.profiles.normal.rules = isolatedCfg.profiles.normal.rules.map((r) => {
+    if (r.id === 'missing_columns') {
+      return { ...r, enabled: true, weightPercent: 0.5, countingMode: 'per_occurrence', maxDeductionPercent: null };
+    }
+    return { ...r, enabled: false, weightPercent: 0 };
+  });
+  const answerKey4Cols = `-- Questão 1\nSELECT id, nome, preco, estoque FROM tb_itens ORDER BY id;\n`;
+  const student1Col = `-- Questão 1\nSELECT id FROM tb_itens ORDER BY id;\n`;
+  const resMissing3 = autoGrader.autoGradeStudentSubmission({
+    studentSql: student1Col,
+    answerKeySql: answerKey4Cols,
+    setupDatabaseScripts: setup,
+    strictness: 'normal',
+    maxScore: 100,
+    criteriaConfig: isolatedCfg,
+  });
+  assert.equal(resMissing3.score, 98.5, `Esperado 98.5 (3×0.5% sobre 100 pts), obteve ${resMissing3.score}`);
+
+  // Peso igual por questão: prova de 10 pts com 4 questões => 2.5 pts/questão
+  const key4Q = [
+    '-- Q1\nSELECT id FROM tb_itens ORDER BY id;',
+    '-- Q2\nSELECT nome FROM tb_itens ORDER BY id;',
+    '-- Q3\nSELECT preco FROM tb_itens ORDER BY id;',
+    '-- Q4\nSELECT estoque FROM tb_itens ORDER BY id;',
+  ].join('\n');
+  const res4Q = autoGrader.autoGradeStudentSubmission({
+    studentSql: '-- Q1\nSELECT id FROM tb_itens ORDER BY id;\n-- Q2\nSELECT nome FROM tb_itens ORDER BY id;',
+    answerKeySql: key4Q,
+    setupDatabaseScripts: setup,
+    strictness: 'normal',
+    maxScore: 10,
+    criteriaConfig: cfg,
+  });
+  assert.equal(res4Q.totalQueries, 4);
+  assert.equal(res4Q.items[0].maxPoints, 2.5);
+  assert.equal(res4Q.items[1].maxPoints, 2.5);
+
+  // Acúmulo > 100% trava no piso de 0 pts (nunca negativo)
+  const heavyCfg = gradingConfigUtils.cloneGradingCriteriaConfig(cfg);
+  heavyCfg.profiles.strict.syntaxErrorCapPercent = null;
+  heavyCfg.profiles.strict.wrongTableZeroRowsCapPercent = null;
+  heavyCfg.profiles.strict.rules = heavyCfg.profiles.strict.rules.map((r) => ({
+    ...r,
+    enabled: true,
+    weightPercent: 60,
+    countingMode: 'per_occurrence',
+    maxDeductionPercent: null,
+  }));
+  const resClamp = autoGrader.autoGradeStudentSubmission({
+    studentSql: '-- Q1\nINSERT INTO tabela_errada VALUES (1);',
+    answerKeySql: '-- Q1\nSELECT id, nome FROM tb_itens;',
+    setupDatabaseScripts: setup,
+    strictness: 'strict',
+    maxScore: 20,
+    criteriaConfig: heavyCfg,
+  });
+  assert.ok(resClamp.score >= 0 && resClamp.score <= 20, `Nota fora dos limites 0..20: ${resClamp.score}`);
+  assert.equal(resClamp.score, 0, 'Soma de descontos > 100% deve limitar a questão ao piso de 0 pts');
+
+  // divergent_alias desabilitado (0%) vs habilitado (2%)
+  const resAliasOff = autoGrader.autoGradeStudentSubmission({
+    studentSql: '-- Q1\nSELECT id AS codigo FROM tb_itens ORDER BY id;',
+    answerKeySql: '-- Q1\nSELECT id AS identificador FROM tb_itens ORDER BY id;',
+    setupDatabaseScripts: setup,
+    strictness: 'normal',
+    maxScore: 100,
+    criteriaConfig: cfg,
+  });
+  assert.equal(resAliasOff.score, 100, 'Alias divergente desabilitado não deve descontar pontos');
+
+  const aliasCfg = gradingConfigUtils.cloneGradingCriteriaConfig(cfg);
+  aliasCfg.profiles.normal.rules = aliasCfg.profiles.normal.rules.map((r) =>
+    r.id === 'divergent_alias' ? { ...r, enabled: true, weightPercent: 2, countingMode: 'unique' } : r
+  );
+  const resAliasOn = autoGrader.autoGradeStudentSubmission({
+    studentSql: '-- Q1\nSELECT id AS codigo FROM tb_itens ORDER BY id;',
+    answerKeySql: '-- Q1\nSELECT id AS identificador FROM tb_itens ORDER BY id;',
+    setupDatabaseScripts: setup,
+    strictness: 'normal',
+    maxScore: 100,
+    criteriaConfig: aliasCfg,
+  });
+  assert.equal(resAliasOn.score, 98, 'Alias divergente com peso 2% deve descontar 2 pts de 100');
+
+  // Escala proporcional do analytics & cores para maxScore=20
+  assert.equal(examAnalytics.getGradeColorTier(15, 20), 'high');   // 75%
+  assert.equal(examAnalytics.getGradeColorTier(11, 20), 'medium'); // 55%
+  assert.equal(examAnalytics.getGradeColorTier(8, 20), 'low');     // 40%
+  const analytics20 = examAnalytics.computeExamAnalytics(
+    {
+      id: 'p20',
+      label: 'Prova 20 pts',
+      maxScore: 20,
+      studentGroups: [
+        {
+          studentUid: 'u1',
+          studentName: 'Aluno 1',
+          studentEmail: 'a1@senai.br',
+          latest: {
+            id: 's1',
+            title: 'Aluno 1',
+            content: '',
+            category: 'exam_submission',
+            createdAt: '2026-12-05T10:00:00Z',
+            grade: 16,
+            authorUid: 'u1',
+            authorName: 'Aluno 1',
+          },
+        },
+        {
+          studentUid: 'u2',
+          studentName: 'Aluno 2',
+          studentEmail: 'a2@senai.br',
+          latest: {
+            id: 's2',
+            title: 'Aluno 2',
+            content: '',
+            category: 'exam_submission',
+            createdAt: '2026-12-05T10:00:00Z',
+            grade: 8,
+            authorUid: 'u2',
+            authorName: 'Aluno 2',
+          },
+        },
+      ],
+    },
+    []
+  );
+  assert.equal(analytics20.classSummary.passRate, 50);
+  assert.equal(analytics20.classSummary.averageScore, 12);
+  assert.equal(analytics20.classSummary.scoreBuckets[3].count, 1); // 16/20 = 80%
+  assert.equal(analytics20.classSummary.scoreBuckets[1].count, 1); // 8/20 = 40%
+});
+
+await runTest('22.2 Configurador Admin de Critérios, UI somente leitura e Pontuação da Prova nas telas e Firestore Rules', () => {
+  const adminCriteriaSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/AdminGradingCriteriaView.tsx'),
+    'utf8'
+  );
+  const adminPanelSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/AdminPanelView.tsx'),
+    'utf8'
+  );
+  const configServiceSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/services/gradingConfigService.ts'),
+    'utf8'
+  );
+  const teacherSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'),
+    'utf8'
+  );
+  const gradingModalSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/ExamGradingModal.tsx'),
+    'utf8'
+  );
+  const reviewModalSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/StudentExamReviewModal.tsx'),
+    'utf8'
+  );
+  const viewerModalSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/SubmissionOriginalViewerModal.tsx'),
+    'utf8'
+  );
+  const classServiceSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/services/classService.ts'),
+    'utf8'
+  );
+  const rulesSrc = fs.readFileSync(path.join(ROOT_DIR, 'firestore.rules'), 'utf8');
+
+  assert.ok(adminCriteriaSrc.includes('saveGradingCriteriaConfig') && adminCriteriaSrc.includes('Simulador de Pedágios'));
+  assert.ok(adminPanelSrc.includes('AdminGradingCriteriaView') && adminPanelSrc.includes("setAdminTab('grading')"));
+  assert.ok(configServiceSrc.includes('system_config') && configServiceSrc.includes('GRADING_CRITERIA_UPDATED'));
+  assert.ok(teacherSrc.includes('examMaxScoreInput') && teacherSrc.includes('updateExamSessionMaxScore'));
+  assert.ok(gradingModalSrc.includes('effectiveMaxScore') && gradingModalSrc.includes('liveCriteriaConfig'));
+  assert.ok(reviewModalSrc.includes('effectiveMaxScore') && reviewModalSrc.includes('formatScorePoints'));
+  assert.ok(viewerModalSrc.includes('effectiveMaxScore') && viewerModalSrc.includes('liveCriteriaConfig'));
+  assert.ok(classServiceSrc.includes('activeExamMaxScore') && classServiceSrc.includes('updateExamSessionMaxScore'));
+  assert.ok(rulesSrc.includes('match /system_config/{configId}') && rulesSrc.includes('activeExamMaxScore'));
 });
 
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);

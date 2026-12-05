@@ -5038,3 +5038,26 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
    - Separadas as cores de cards (`bg-*-950`) e shapes (`bg-*-500/1`) nos temas claro e bege em `index.css`.
 4. **Validação (`runQualityTests.mjs`):**
    - Adicionada Seção 21 (`21.1`–`21.4`) e validado `npm --prefix frontend run test:quality` + `npm --prefix frontend run build`.
+
+---
+
+### Prompt 83
+> `/agente-orquestrador /grill-me /goal os criterios de correção e sua aplicação ainda não estão a contento, implemente as seguintes mudanças:
+> - preciso que ao criar cada avaliação seja informado quantos pontos ela vai valer (ex. 100 pts), cada questão tem sempre o mesmo valor sendo o numero de questões dividido pelo total de pontos da avaliação.
+> - os cirterios e pedágios serão exibidos para professores e alunos, mas o administrador é que configura os pesos de cada um e se são contabilizados unicos ou por ocorrencia (exemplo: colunas excedentes: peso 0,5% e unico (ou seja mesmo que o aluno coloque duas colunas a mais só perde 0,5% da questão,) colunas faltantes: peso 0,5% por ocorrência (se faltarem 3 colunas perde 1,5%). monte uma tela onde o admnistrador configura isso.`
+
+**Decisões `/grill-me` aprovadas:**
+- **Motor Dedutivo Configurável:** Mantidos os 3 níveis (**Leve**, **Normal**, **Rigoroso**) agora operando em modelo dedutivo (toda questão inicia valendo `100%` de `maxScore / totalQuestions` e subtrai os pedágios ativos, com piso em `0 pts`).
+- **Catálogo de 11 Regras no Admin:** O Administrador configura independentemente por perfil o status ativo, **peso `%`** e **contabilização (`Único`, `Por Ocorrência` ou `Proporcional` em linhas divergentes)**, além de tetos opcionais para erro de sintaxe e tabela errada com 0 linhas.
+- **Pontuação Máxima Configurável por Avaliação:** Na criação da avaliação (`Ativar Modo Avaliação`) e no cabeçalho de sessões criadas, o docente informa `maxScore` (padrão `100`, atalhos `10`, `20`, `50`, `100` ou valor customizado até `10.000`) com cálculo automático de valor igual por questão, propagando proporcionalmente para notas, correção em lote, revisão individual, revisão do aluno, gráficos (`ExamResultsAnalyticsModal`) e PDFs.
+
+**Ações Executadas:**
+1. **Tipos, Utilitários e Serviço Global de Critérios (`types/index.ts`, `gradingCriteriaConfig.ts`, `gradingConfigService.ts`, `auditService.ts`, `firestore.rules`):**
+   - Criada estrutura `GradingCriteriaConfigDoc`, catálogo completo de 11 critérios (`GRADING_CRITERION_CATALOG`), funções puras `computeRulePenaltyPercent`, `computeQuestionWeight`, `formatScorePoints` e persistência em `system_config/grading_criteria` com auditoria `GRADING_CRITERIA_UPDATED` e regras Firestore publicadas.
+2. **Motor Dedutivo & Pontuação Dinâmica (`autoGraderService.ts`, `scriptService.ts`, `classService.ts`, `examAnalytics.ts`):**
+   - Refatorado `autoGraderService.ts` para aplicar o modelo dedutivo percentual configurado, precisão centesimal (2 casas) e reconciliação exata de descontos; adicionados `activeExamMaxScore` e `updateExamSessionMaxScore` em `classService.ts`; escalonamento proporcional de cores, faixas e taxa de aprovação em `examAnalytics.ts`.
+3. **Painel Admin + Telas Somente Leitura e Docentes (`AdminGradingCriteriaView.tsx`, `AdminPanelView.tsx`, `navigationPersistence.ts`, `QuestionCriteriaBadges.tsx`, `GradingCriteriaModal.tsx`, `ExamGradingModal.tsx`, `StudentExamReviewModal.tsx`, `SubmissionOriginalViewerModal.tsx`, `TeacherPanelView.tsx`, `ExamResultsAnalyticsModal.tsx`, `UserProfileView.tsx`, `MyClassView.tsx`):**
+   - Adicionada aba **Critérios & Pedágios** no Painel Admin com editor dos 3 perfis e **Simulador de Pedágios** em tempo real.
+   - Atualizadas todas as telas de correção, revisão discente, relatórios gráficos/PDF e abertura de avaliação para consumir `maxScore` dinâmico e exibir os critérios do Administrador em modo somente leitura.
+4. **Validação (`runQualityTests.mjs`):**
+   - Atualizado teste `21.4` e adicionada Seção 22 (`22.1`–`22.2`): validados `npm --prefix frontend run test:quality` (**79/79 aprovados**) e `npm --prefix frontend run build`.

@@ -1,301 +1,380 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import type { AutoGradeStrictness, GradingCriteriaConfigDoc } from '../types';
 import {
-  AUTO_GRADE_STRICTNESS_META,
-  AUTO_GRADE_WEIGHTS_BY_STRICTNESS,
-} from '../services/autoGraderService';
-import type { AutoGradeStrictness } from '../types';
+  DEFAULT_GRADING_CRITERIA_CONFIG,
+  GRADING_CRITERIA_ORDER,
+  GRADING_CRITERION_CATALOG,
+  PENALTY_COUNTING_MODE_LABELS,
+  computeQuestionWeight,
+  computeRulePenaltyPercent,
+  formatPenaltyPercent,
+  formatScorePoints,
+  getRuleFromProfile,
+} from '../utils/gradingCriteriaConfig';
+import {
+  getCachedGradingCriteriaConfigSync,
+  getGradingCriteriaConfig,
+} from '../services/gradingConfigService';
 
 interface GradingCriteriaModalProps {
   initialStrictness?: AutoGradeStrictness;
   questionWeight?: number;
+  examMaxScore?: number;
+  totalQuestions?: number;
+  criteriaConfig?: GradingCriteriaConfigDoc | null;
   onClose: () => void;
 }
 
-const PRESET_QUESTION_WEIGHTS = [5, 10, 12.5, 20, 25];
+const PRESET_EXAM_TOTALS = [10, 20, 50, 100];
+
+const PROFILE_BADGE_META: Record<
+  AutoGradeStrictness,
+  {
+    title: string;
+    activeClass: string;
+    pillClass: string;
+  }
+> = {
+  lenient: {
+    title: 'Leve',
+    activeClass: 'bg-emerald-600 text-white border-emerald-500 shadow-lg',
+    pillClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+  },
+  normal: {
+    title: 'Normal',
+    activeClass: 'bg-indigo-600 text-white border-indigo-500 shadow-lg',
+    pillClass: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
+  },
+  strict: {
+    title: 'Rigoroso',
+    activeClass: 'bg-rose-600 text-white border-rose-500 shadow-lg',
+    pillClass: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
+  },
+};
 
 /**
- * Tela de transparência da auto-correção exibindo pesos, critérios avaliados,
- * pedágios (quanto se perde em cada erro) e travas especiais dos modos Leve, Normal e Rigoroso.
+ * Modal somente leitura de transparência para Professores e Alunos.
+ * Exibe os critérios e pedágios globais configurados pelo Administrador (peso % e contabilização único/ocorrência),
+ * além do cálculo proporcional da prova (Total ÷ Nº de Questões).
  */
 export const GradingCriteriaModal: React.FC<GradingCriteriaModalProps> = ({
-  initialStrictness = 'lenient',
-  questionWeight = 10,
+  initialStrictness = 'normal',
+  questionWeight,
+  examMaxScore,
+  totalQuestions,
+  criteriaConfig: providedConfig,
   onClose,
 }) => {
   const [selectedLevel, setSelectedLevel] = useState<AutoGradeStrictness>(initialStrictness);
-  const initialWeight =
-    Number.isFinite(questionWeight) && questionWeight > 0
-      ? Math.round(questionWeight * 10) / 10
-      : 10;
-  const [simWeight, setSimWeight] = useState<number>(initialWeight);
+  const [liveConfig, setLiveConfig] = useState<GradingCriteriaConfigDoc>(
+    () => providedConfig || getCachedGradingCriteriaConfigSync() || DEFAULT_GRADING_CRITERIA_CONFIG
+  );
 
-  const weights = AUTO_GRADE_WEIGHTS_BY_STRICTNESS[selectedLevel];
-  const meta = AUTO_GRADE_STRICTNESS_META[selectedLevel];
+  // Calcula parâmetros iniciais de simulação respeitando props recebidas
+  const initialTotalQ =
+    typeof totalQuestions === 'number' && totalQuestions > 0 ? Math.round(totalQuestions) : 10;
+  const initialMaxScore =
+    typeof examMaxScore === 'number' && examMaxScore > 0
+      ? Math.round(examMaxScore * 100) / 100
+      : typeof questionWeight === 'number' && questionWeight > 0
+      ? Math.round(questionWeight * initialTotalQ * 100) / 100
+      : 100;
+
+  const [simExamMaxScore, setSimExamMaxScore] = useState<number>(initialMaxScore);
+  const [simTotalQuestions, setSimTotalQuestions] = useState<number>(initialTotalQ);
+
+  useEffect(() => {
+    if (providedConfig) {
+      setLiveConfig(providedConfig);
+      return;
+    }
+    let mounted = true;
+    getGradingCriteriaConfig()
+      .then((cfg) => {
+        if (mounted) setLiveConfig(cfg);
+      })
+      .catch(() => {
+        // Fallback para cache/default local
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [providedConfig]);
+
+  const simWeight = useMemo(() => {
+    if (
+      typeof questionWeight === 'number' &&
+      questionWeight > 0 &&
+      examMaxScore === undefined &&
+      totalQuestions === undefined
+    ) {
+      return questionWeight;
+    }
+    return computeQuestionWeight(simExamMaxScore, simTotalQuestions);
+  }, [questionWeight, examMaxScore, totalQuestions, simExamMaxScore, simTotalQuestions]);
+
+  const profile =
+    liveConfig.profiles[selectedLevel] || DEFAULT_GRADING_CRITERIA_CONFIG.profiles[selectedLevel];
 
   const rows = useMemo(() => {
-    const calcPts = (pct: number) => (Math.round(simWeight * pct * 10) / 10).toFixed(1).replace('.', ',');
-    return [
-      {
-        title: '1. Comando / Verbo SQL Principal',
-        pct: Math.round(weights.verb * 100),
-        maxPts: calcPts(weights.verb),
-        fullLoss: `-${calcPts(weights.verb)} pts`,
-        partialRule: 'Tudo ou nada: SELECT, INSERT, UPDATE ou DELETE igual ao gabarito.',
-        icon: 'terminal',
-        accent: 'text-sky-400',
-      },
-      {
-        title: '2. Execução Limpa (Sem Erro de Sintaxe)',
-        pct: Math.round(weights.noError * 100),
-        maxPts: calcPts(weights.noError),
-        fullLoss:
-          selectedLevel === 'lenient'
-            ? `-${calcPts(weights.noError)} pts (ou -${calcPts(
-                weights.noError - weights.syntaxErrorBonus
-              )} pts c/ lógica boa)`
-            : `-${calcPts(weights.noError)} pts`,
-        partialRule:
-          selectedLevel === 'lenient'
-            ? `No Modo Leve, se o verbo bater e a estrutura ≥ 40%, mantém +${Math.round(
-                weights.syntaxErrorBonus * 100
-              )}% (${calcPts(weights.syntaxErrorBonus)} pts), mas nunca empata com quem executou sem erro (teto ${Math.round(
-                (weights.syntaxErrorCap || 0.65) * 100
-              )}%).`
-            : selectedLevel === 'strict'
-            ? `Erro de sintaxe zera este critério e impõe teto máximo de ${Math.round(
-                (weights.syntaxErrorCap || 0.35) * 100
-              )}% na questão.`
-            : 'Erro de sintaxe zera este critério e impede pontuação de colunas/linhas.',
-        icon: 'play_circle',
-        accent: 'text-emerald-400',
-      },
-      {
-        title: '3. Estrutura SQL (Tabelas, Colunas, JOIN, Agregação e Cláusulas)',
-        pct: Math.round(weights.structure * 100),
-        maxPts: calcPts(weights.structure),
-        fullLoss: `-${calcPts(weights.structure)} pts (dividido pelos itens da questão)`,
-        partialRule: `Os ${Math.round(
-          weights.structure * 100
-        )}% são divididos igualmente entre os componentes esperados no gabarito (Tabelas, Colunas projetadas, JOINs, Agregações e cada cláusula WHERE, GROUP BY, HAVING, ORDER BY, LIMIT, UNION, IS NULL).`,
-        icon: 'account_tree',
-        accent: 'text-purple-400',
-      },
-      {
-        title: '4. Quantidade de Colunas Retornadas',
-        pct: Math.round(weights.cols * 100),
-        maxPts: calcPts(weights.cols),
-        fullLoss: `-${calcPts(weights.cols)} pts`,
-        partialRule:
-          'Comparação proporcional entre o número de colunas exibidas e o gabarito (não avaliado se houver erro de sintaxe).',
-        icon: 'view_column',
-        accent: 'text-amber-400',
-      },
-      {
-        title: '5. Saída Real (Linhas Coincidentes com o Gabarito)',
-        pct: Math.round(weights.rows * 100),
-        maxPts: calcPts(weights.rows),
-        fullLoss: `-${calcPts(weights.rows)} pts`,
-        partialRule:
-          'Mede quantas linhas reais do aluno batem com o gabarito. Evita notas altas quando o filtro WHERE ou JOIN retorna 0 linhas corretas.',
-        icon: 'table_rows',
-        accent: 'text-rose-400',
-      },
-    ];
-  }, [weights, simWeight, selectedLevel]);
+    return GRADING_CRITERIA_ORDER.map((id) => {
+      const rule = getRuleFromProfile(profile, id);
+      const catalog = GRADING_CRITERION_CATALOG[id];
+      const pct1 = computeRulePenaltyPercent(rule, 1, 1);
+      const pct3 = computeRulePenaltyPercent(rule, 3, 0.5);
+      const pts1 = (simWeight * pct1) / 100;
+      const pts3 = (simWeight * pct3) / 100;
+
+      return {
+        rule,
+        catalog,
+        pct1,
+        pct3,
+        pts1,
+        pts3,
+      };
+    });
+  }, [profile, simWeight]);
 
   return (
-    <div className="teacher-theme-scope fixed inset-0 z-[100020] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-150">
-      <div className="bg-[var(--bg-surface)] border border-sky-500/40 rounded-3xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-6">
+      <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-3xl w-full max-w-5xl max-h-[92vh] overflow-hidden shadow-2xl flex flex-col animate-fadeIn">
         {/* Cabeçalho */}
-        <div className="px-6 py-4 border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-3 shrink-0 bg-[var(--bg-primary)]/40">
-          <div className="min-w-0">
-            <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
-              <span className="material-symbols-outlined text-sky-400">rule</span>
-              <span>Critérios &amp; Pedágios de Pontuação da Auto-Correção</span>
-            </h3>
-            <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-              Transparência completa dos pesos e de quanto se perde por cada erro em cada modo de correção
-            </p>
+        <div className="px-6 py-4 border-b border-[var(--border-color)] bg-gradient-to-r from-sky-500/10 via-indigo-500/10 to-transparent flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2.5 rounded-2xl bg-sky-500/20 text-sky-600 dark:text-sky-300 border border-sky-500/30 shrink-0">
+              <span className="material-symbols-outlined text-[24px]">rule</span>
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-base sm:text-lg font-extrabold text-[var(--text-primary)] tracking-tight">
+                  Critérios e Pedágios de Correção Automática
+                </h3>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                  Configurado pelo Administrador (Somente Leitura)
+                </span>
+              </div>
+              <p className="text-[11px] sm:text-xs text-[var(--text-secondary)]">
+                Modelo dedutivo transparente: toda questão inicia com 100% do seu peso (Total da Prova ÷ Nº de Questões) e subtrai os pedágios abaixo conforme o perfil aplicado.
+              </p>
+            </div>
           </div>
 
           <button
-            onClick={onClose}
             type="button"
-            title="Fechar critérios e pedágios"
-            className="w-8 h-8 flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            onClick={onClose}
+            className="p-2 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+            aria-label="Fechar critérios de correção"
           >
-            <span className="material-symbols-outlined text-[18px]">close</span>
+            <span className="material-symbols-outlined text-[22px]">close</span>
           </button>
         </div>
 
-        {/* Corpo */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-5">
-          {/* Seletor de Modo + Peso Simulado */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-stretch">
-            <div className="lg:col-span-2 p-3.5 rounded-2xl bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-2">
-              <span className="block text-[11px] font-bold text-[var(--text-secondary)] uppercase tracking-wider">
-                Escolha o Nível de Correção para Inspecionar
+        {/* Corpo rolável */}
+        <div className="p-5 sm:p-6 overflow-y-auto custom-scrollbar space-y-5 flex-1">
+          {/* Seletor de Perfil e Simulador de Peso */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-[var(--bg-primary)]/50 border border-[var(--border-color)] rounded-2xl p-3.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-bold text-[var(--text-secondary)] mr-1">
+                Nível da Correção:
               </span>
-              <div className="grid grid-cols-3 gap-2">
-                {(['lenient', 'normal', 'strict'] as AutoGradeStrictness[]).map((lvl) => {
-                  const m = AUTO_GRADE_STRICTNESS_META[lvl];
-                  const active = selectedLevel === lvl;
-                  return (
-                    <button
-                      key={lvl}
-                      type="button"
-                      onClick={() => setSelectedLevel(lvl)}
-                      className={`px-3 py-2 rounded-xl border text-left transition-all cursor-pointer ${
-                        active
-                          ? lvl === 'lenient'
-                            ? 'bg-sky-500/20 border-sky-500 text-[var(--text-primary)]'
-                            : lvl === 'strict'
-                            ? 'bg-rose-500/20 border-rose-500 text-[var(--text-primary)]'
-                            : 'bg-purple-500/20 border-purple-500 text-[var(--text-primary)]'
-                          : 'bg-[var(--bg-surface)] border-[var(--border-color)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                      }`}
-                    >
-                      <div className="text-xs font-extrabold flex items-center justify-between">
-                        <span>{m.label}</span>
-                        {active && (
-                          <span className="material-symbols-outlined text-[15px] text-emerald-400">
-                            check_circle
+              {(['lenient', 'normal', 'strict'] as AutoGradeStrictness[]).map((level) => {
+                const badge = PROFILE_BADGE_META[level];
+                const isSelected = selectedLevel === level;
+                return (
+                  <button
+                    key={level}
+                    type="button"
+                    onClick={() => setSelectedLevel(level)}
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                      isSelected
+                        ? badge.activeClass
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {badge.title}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                Total da prova:
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {PRESET_EXAM_TOTALS.map((totalVal) => (
+                  <button
+                    key={totalVal}
+                    type="button"
+                    onClick={() => setSimExamMaxScore(totalVal)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold border cursor-pointer transition-all ${
+                      Math.abs(simExamMaxScore - totalVal) < 0.01
+                        ? 'bg-sky-500/20 border-sky-500/40 text-sky-700 dark:text-sky-300'
+                        : 'bg-[var(--bg-surface)] border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {totalVal} pts
+                  </button>
+                ))}
+              </div>
+              <span className="text-[11px] text-[var(--text-secondary)]">÷</span>
+              <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={simTotalQuestions}
+                  onChange={(e) => setSimTotalQuestions(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-14 px-2 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-[11px] font-mono text-[var(--text-primary)] text-center"
+                />
+                <span>questões</span>
+              </label>
+              <span className="px-2.5 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-700 dark:text-indigo-300 font-mono text-[11px] font-bold">
+                = {formatScorePoints(simWeight)} pts/questão
+              </span>
+            </div>
+          </div>
+
+          {/* Descrição do Perfil Ativo */}
+          <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-primary)]/40 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <span className="text-xs font-bold text-[var(--text-primary)] block">
+                Perfil {PROFILE_BADGE_META[selectedLevel].title}
+              </span>
+              <p className="text-xs text-[var(--text-secondary)]">{profile.description}</p>
+            </div>
+            <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
+              Valor máximo da questão: {formatScorePoints(simWeight)} pts (100%)
+            </div>
+          </div>
+
+          {/* Tabela de Regras & Pedágios */}
+          <div className="space-y-2.5">
+            <h4 className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+              <span className="material-symbols-outlined text-[16px] text-sky-500">
+                fact_check
+              </span>
+              <span>
+                Critérios Avaliados e Pedágios Aplicados (Questão = {formatScorePoints(simWeight)} pts)
+              </span>
+            </h4>
+
+            <div className="grid grid-cols-1 gap-2.5">
+              {rows.map(({ rule, catalog, pct1, pct3, pts1, pts3 }) => {
+                const isDisabled = !rule.enabled || rule.weightPercent <= 0;
+                const modeLabel = PENALTY_COUNTING_MODE_LABELS[rule.countingMode];
+
+                return (
+                  <div
+                    key={rule.id}
+                    className={`rounded-2xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      isDisabled
+                        ? 'border-[var(--border-color)] bg-[var(--bg-primary)]/20 opacity-65'
+                        : 'border-[var(--border-color)] bg-[var(--bg-surface)]'
+                    }`}
+                  >
+                    <div className="space-y-1 flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold text-[var(--text-primary)]">
+                          {catalog.label}
+                        </span>
+                        {isDisabled ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-500/15 text-slate-600 dark:text-slate-300 border border-slate-500/30">
+                            Desativado (Sem desconto)
                           </span>
+                        ) : (
+                          <>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 font-mono">
+                              Peso: {formatPenaltyPercent(rule.weightPercent)}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
+                              {modeLabel}
+                            </span>
+                            {rule.countingMode !== 'unique' &&
+                              typeof rule.maxDeductionPercent === 'number' &&
+                              rule.maxDeductionPercent > 0 && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-mono">
+                                  Teto: {formatPenaltyPercent(rule.maxDeductionPercent)}
+                                </span>
+                              )}
+                          </>
                         )}
                       </div>
-                    </button>
-                  );
-                })}
-              </div>
+                      <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                        {catalog.description}
+                      </p>
+                    </div>
+
+                    <div className="shrink-0 sm:text-right">
+                      <span className="block text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        Pedágio nesta questão
+                      </span>
+                      {isDisabled ? (
+                        <span className="inline-block mt-0.5 px-2.5 py-1 rounded-lg bg-slate-500/10 border border-slate-500/25 text-slate-600 dark:text-slate-300 font-mono text-xs font-bold">
+                          0,0 pt (0%)
+                        </span>
+                      ) : rule.countingMode === 'unique' ? (
+                        <span className="inline-block mt-0.5 px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-700 dark:text-rose-300 font-mono text-xs font-bold">
+                          -{formatScorePoints(pts1)} pt (-{formatPenaltyPercent(pct1)} fixo)
+                        </span>
+                      ) : rule.countingMode === 'proportional' ? (
+                        <div className="inline-flex flex-col sm:items-end mt-0.5 gap-0.5">
+                          <span className="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-700 dark:text-rose-300 font-mono text-xs font-bold">
+                            Até -{formatScorePoints(pts1)} pts (-{formatPenaltyPercent(pct1)})
+                          </span>
+                          <span className="text-[10px] text-[var(--text-secondary)] font-mono">
+                            50% divergência: -{formatScorePoints(pts3)} pt
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="inline-flex flex-col sm:items-end mt-0.5 gap-0.5">
+                          <span className="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-700 dark:text-rose-300 font-mono text-xs font-bold">
+                            -{formatScorePoints(pts1)} pt / erro (-{formatPenaltyPercent(pct1)})
+                          </span>
+                          <span className="text-[10px] text-amber-700 dark:text-amber-300 font-mono font-semibold">
+                            Ex.: 3 erros = -{formatScorePoints(pts3)} pts (-{formatPenaltyPercent(pct3)})
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Regras Especiais & Tetos do Perfil */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            <div className="p-3.5 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 space-y-1">
+              <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300 block">
+                ✓ Resultado Exato (100%)
+              </span>
               <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
-                {meta.description}
+                Quando a saída coincide integralmente com o gabarito e nenhum critério penalizável dispara, a questão recebe <strong>{formatScorePoints(simWeight)} pts (100%)</strong>.
               </p>
             </div>
 
-            <div className="p-3.5 rounded-2xl bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-2 flex flex-col justify-between">
-              <div>
-                <span className="block text-[11px] font-bold text-[var(--text-secondary)] uppercase tracking-wider">
-                  Simular Peso da Questão
-                </span>
-                <p className="text-[10.5px] text-[var(--text-muted)] mt-0.5">
-                  Exemplo de quanto vale cada critério e pedágio na questão
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {Array.from(new Set([initialWeight, ...PRESET_QUESTION_WEIGHTS]))
-                  .sort((a, b) => a - b)
-                  .map((w) => (
-                    <button
-                      key={w}
-                      type="button"
-                      onClick={() => setSimWeight(w)}
-                      className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold border cursor-pointer ${
-                        simWeight === w
-                          ? 'bg-purple-600 text-white border-purple-500'
-                          : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-color)] hover:bg-[var(--bg-hover)]'
-                      }`}
-                    >
-                      {w.toFixed(1).replace('.', ',')} pts
-                    </button>
-                  ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Tabela de Pesos & Pedágios */}
-          <div className="rounded-2xl border border-[var(--border-color)] overflow-hidden bg-[var(--bg-primary)]">
-            <div className="px-4 py-2.5 bg-[var(--bg-secondary)] border-b border-[var(--border-color)] flex items-center justify-between text-xs font-bold text-[var(--text-primary)]">
-              <span>
-                Composição dos {simWeight.toFixed(1).replace('.', ',')} pts por Questão — Critério{' '}
-                {meta.label}
+            <div className="p-3.5 rounded-2xl border border-amber-500/35 bg-amber-500/10 space-y-1">
+              <span className="text-xs font-bold text-amber-700 dark:text-amber-300 block">
+                ⚠ Teto por Erro de Sintaxe
               </span>
-              <span className="text-[10.5px] font-mono text-[var(--text-muted)]">
-                Total = 100% ({simWeight.toFixed(1).replace('.', ',')} pts)
-              </span>
+              <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                {profile.syntaxErrorCapPercent !== null
+                  ? `Neste nível, erros que impeçam a execução SQL ficam limitados ao teto máximo de ${formatPenaltyPercent(profile.syntaxErrorCapPercent)} (${formatScorePoints((simWeight * profile.syntaxErrorCapPercent) / 100)} pts).`
+                  : 'Neste nível, não há teto adicional além do desconto configurado na regra de erro de sintaxe.'}
+              </p>
             </div>
 
-            <div className="divide-y divide-[var(--border-color)]">
-              {rows.map((r, i) => (
-                <div
-                  key={i}
-                  className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="space-y-1 min-w-0 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className={`material-symbols-outlined text-[16px] ${r.accent}`}>
-                        {r.icon}
-                      </span>
-                      <span className="text-xs font-bold text-[var(--text-primary)]">
-                        {r.title}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/15 text-sky-300 border border-sky-500/30">
-                        {r.pct}% ({r.maxPts} pts)
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed pl-6">
-                      {r.partialRule}
-                    </p>
-                  </div>
-
-                  <div className="shrink-0 sm:text-right pl-6 sm:pl-0">
-                    <span className="block text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                      Pedágio se errar 100%
-                    </span>
-                    <span className="inline-block mt-0.5 px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 font-mono text-xs font-bold">
-                      {r.fullLoss}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Regras Especiais & Travas */}
-          <div className="space-y-2.5">
-            <h4 className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-              <span className="material-symbols-outlined text-[16px] text-amber-400">
-                gavel
+            <div className="p-3.5 rounded-2xl border border-rose-500/35 bg-rose-500/10 space-y-1">
+              <span className="text-xs font-bold text-rose-700 dark:text-rose-300 block">
+                ✗ Trava de Tabela Errada (0 linhas)
               </span>
-              <span>Regras Especiais, Pedágios Fixos e Travas de Coerência</span>
-            </h4>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              <div className="p-3.5 rounded-2xl border border-emerald-500/35 bg-emerald-950/15 space-y-1">
-                <span className="text-xs font-bold text-emerald-300 block">
-                  ✓ Resultado Exato (100%)
-                </span>
-                <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
-                  Se as linhas e colunas executadas coincidirem semanticamente com o gabarito (mesmo com alias ou ordem equivalente sem <code>ORDER BY</code>), a questão recebe <strong>100% ({simWeight.toFixed(1).replace('.', ',')} pts)</strong> sem descontos.
-                </p>
-              </div>
-
-              <div className="p-3.5 rounded-2xl border border-sky-500/35 bg-sky-500/10 space-y-1">
-                <span className="text-xs font-bold text-sky-300 block">
-                  ⚠ Coluna(s) a Mais no Modo Leve (-0,5 pt fixo)
-                </span>
-                <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
-                  No <strong>Modo Leve</strong>, se o aluno atendeu ao enunciado (mesmas linhas, valores e ordenação quando exigida), mas exibiu 1 ou mais colunas extras (ex.: <code>SELECT *</code>), perde apenas <strong>-0,5 pt fixo</strong> na questão. Se houver outro erro junto (ex.: <code>WHERE</code> errado), os outros erros seguem sendo descontados normalmente.
-                </p>
-              </div>
-
-              <div className="p-3.5 rounded-2xl border border-amber-500/35 bg-amber-950/15 space-y-1">
-                <span className="text-xs font-bold text-amber-300 block">
-                  ⚠ Tetos por Erro de Sintaxe
-                </span>
-                <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
-                  • <strong>Modo Leve:</strong> erro de sintaxe com estrutura sólida mantém até +5% de crédito parcial, mas respeita <strong>teto de 65%</strong> (nunca empata com execução limpa).<br />
-                  • <strong>Modo Rigoroso:</strong> erro de sintaxe aplica <strong>teto rígido de 35%</strong>.
-                </p>
-              </div>
-
-              <div className="p-3.5 rounded-2xl border border-rose-500/35 bg-rose-950/15 space-y-1">
-                <span className="text-xs font-bold text-rose-300 block">
-                  ✗ Trava de Coerência (Tabela Errada + 0 Linhas = Teto 15%)
-                </span>
-                <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
-                  Consultas genéricas (ex.: <code>SELECT 1;</code>) ou usando tabela incorreta e sem nenhuma linha coincidente sofrem <strong>teto máximo de 15%</strong>, evitando notas infladas apenas pelo verbo SQL. Todos os critérios parciais têm teto de <strong>{Math.round(weights.maxPartial * 100)}%</strong>.
-                </p>
-              </div>
+              <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                {profile.wrongTableZeroRowsCapPercent !== null
+                  ? `Consultas com tabela incorreta e 0 linhas coincidentes ficam limitadas ao teto de ${formatPenaltyPercent(profile.wrongTableZeroRowsCapPercent)} (${formatScorePoints((simWeight * profile.wrongTableZeroRowsCapPercent) / 100)} pts).`
+                  : 'Sem trava adicional além dos descontos configurados para tabela e linhas.'}
+              </p>
             </div>
           </div>
         </div>
@@ -303,7 +382,7 @@ export const GradingCriteriaModal: React.FC<GradingCriteriaModalProps> = ({
         {/* Rodapé */}
         <div className="px-6 py-3.5 border-t border-[var(--border-color)] bg-[var(--bg-primary)]/40 flex items-center justify-between gap-2 shrink-0">
           <span className="text-[10.5px] text-[var(--text-muted)]">
-            Em cada questão, Nota = Peso Máximo − Soma dos Descontos Individuais.
+            Fórmula da questão: Nota = Peso Máximo − Pedágios (mínimo 0,0 pt).
           </span>
           <button
             type="button"

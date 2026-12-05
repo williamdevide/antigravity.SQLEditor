@@ -666,6 +666,7 @@ export async function gradeExamSubmission(
   submissionId: string,
   payload: {
     grade: number;
+    examMaxScore?: number;
     teacherFeedback: string;
     gradedBy: string;
     gradePublished: boolean;
@@ -674,8 +675,14 @@ export async function gradeExamSubmission(
 ): Promise<void> {
   const now = new Date().toISOString();
   const scriptRef = doc(db, 'savedScripts', submissionId);
+  const rawMaxScore = payload.examMaxScore ?? payload.autoGradeDetails?.maxScore ?? 100;
+  const effectiveMaxScore =
+    Number.isFinite(rawMaxScore) && rawMaxScore > 0
+      ? Math.min(10000, Math.round(rawMaxScore * 100) / 100)
+      : 100;
   const updateData: Record<string, any> = {
-    grade: Math.max(0, Math.min(100, Number(payload.grade) || 0)),
+    grade: Math.max(0, Math.min(effectiveMaxScore, Number(payload.grade) || 0)),
+    examMaxScore: effectiveMaxScore,
     teacherFeedback: (payload.teacherFeedback || '').trim(),
     gradedBy: payload.gradedBy,
     gradedAt: now,

@@ -642,6 +642,7 @@ export interface ExamSessionMetadata {
   activeExamTimeoutPolicy?: 'extra_time' | 'auto_close' | null;
   activeExamRequireScreenCapture?: boolean | null;
   activeExamTotalQuestions?: number | null;
+  activeExamMaxScore?: number | null;
   activeExamEndedAt?: string | null;
   lastEndedExamSessionId?: string | null;
   examAutoOpenScriptIds: string[];
@@ -677,6 +678,7 @@ export async function updateClassMode(
     examTimeoutPolicy?: 'extra_time' | 'auto_close';
     examRequireScreenCapture?: boolean;
     examTotalQuestions?: number | null;
+    examMaxScore?: number | null;
     previousExamSessionId?: string | null;
   }
 ): Promise<ExamSessionMetadata> {
@@ -698,6 +700,10 @@ export async function updateClassMode(
     typeof options?.examTotalQuestions === 'number' && options.examTotalQuestions > 0
       ? Math.round(options.examTotalQuestions)
       : null;
+  const maxScore =
+    typeof options?.examMaxScore === 'number' && Number.isFinite(options.examMaxScore) && options.examMaxScore > 0
+      ? Math.min(10000, Math.max(1, Math.round(options.examMaxScore * 100) / 100))
+      : 100;
 
   const sessionMeta: ExamSessionMetadata =
     mode === 'exam'
@@ -709,6 +715,7 @@ export async function updateClassMode(
           activeExamTimeoutPolicy: timeoutPolicy,
           activeExamRequireScreenCapture: requireScreenCapture,
           activeExamTotalQuestions: totalQuestions,
+          activeExamMaxScore: maxScore,
           activeExamEndedAt: null,
           examAutoOpenScriptIds: cleanAutoOpenIds,
         }
@@ -720,6 +727,7 @@ export async function updateClassMode(
           activeExamTimeoutPolicy: null,
           activeExamRequireScreenCapture: false,
           activeExamTotalQuestions: null,
+          activeExamMaxScore: null,
           activeExamEndedAt: nowIso,
           lastEndedExamSessionId: options?.previousExamSessionId || null,
           examAutoOpenScriptIds: [],
@@ -734,6 +742,7 @@ export async function updateClassMode(
     activeExamTimeoutPolicy: sessionMeta.activeExamTimeoutPolicy ?? null,
     activeExamRequireScreenCapture: sessionMeta.activeExamRequireScreenCapture ?? false,
     activeExamTotalQuestions: sessionMeta.activeExamTotalQuestions ?? null,
+    activeExamMaxScore: sessionMeta.activeExamMaxScore ?? null,
     examAutoOpenScriptIds: sessionMeta.examAutoOpenScriptIds,
     updatedAt: nowIso,
   };
@@ -767,7 +776,7 @@ export async function updateClassMode(
         timeoutPolicy,
         requireScreenCapture,
         totalQuestions,
-        maxScore: 100,
+        maxScore,
         autoOpenScriptIds: cleanAutoOpenIds,
         createdBy: teacher.uid,
         createdAt: nowIso,
@@ -896,6 +905,7 @@ export async function updateAllTeacherClassesMode(
     examTimeoutPolicy?: 'extra_time' | 'auto_close';
     examRequireScreenCapture?: boolean;
     examTotalQuestions?: number | null;
+    examMaxScore?: number | null;
     previousExamSessionId?: string | null;
   }
 ): Promise<Record<string, ExamSessionMetadata>> {
@@ -1033,6 +1043,38 @@ export async function updateExamSessionLabel(
       updatedAt: nowIso,
     });
   }
+}
+
+/**
+ * Atualiza a pontuação máxima configurada para um processo de avaliação na coleção 'exam_sessions'
+ * e também na turma caso seja a avaliação ativa no momento
+ */
+export async function updateExamSessionMaxScore(
+  sessionId: string,
+  classId: string,
+  newMaxScore: number,
+  isCurrentActive = false
+): Promise<number> {
+  if (!Number.isFinite(newMaxScore) || newMaxScore <= 0 || newMaxScore > 10000) {
+    throw new Error('Informe uma pontuação máxima válida entre 1 e 10.000 pontos.');
+  }
+  const cleanMaxScore = Math.round(newMaxScore * 100) / 100;
+  const nowIso = new Date().toISOString();
+
+  await updateDoc(doc(db, 'exam_sessions', sessionId), {
+    maxScore: cleanMaxScore,
+    updatedAt: nowIso,
+  });
+
+  if (isCurrentActive) {
+    await updateDoc(doc(db, 'classes', classId), {
+      activeExamMaxScore: cleanMaxScore,
+      updatedAt: nowIso,
+    });
+  }
+
+  invalidateClassCaches(classId);
+  return cleanMaxScore;
 }
 
 /**

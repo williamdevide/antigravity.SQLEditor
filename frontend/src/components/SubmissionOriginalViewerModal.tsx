@@ -22,6 +22,7 @@ import type {
   AutoGradeDetails,
   AutoGradeQuestionCut,
   AutoGradeStrictness,
+  GradingCriteriaConfigDoc,
   SavedScriptItem,
 } from '../types';
 import {
@@ -30,11 +31,18 @@ import {
   previewSubmissionQuestionCuts,
   selectRelevantSetupScripts,
 } from '../services/autoGraderService';
+import {
+  getCachedGradingCriteriaConfigSync,
+  getGradingCriteriaConfig,
+} from '../services/gradingConfigService';
+import { formatScorePoints } from '../utils/gradingCriteriaConfig';
 
 interface SubmissionOriginalViewerModalProps {
   submission: SavedScriptItem;
   classExams: SavedScriptItem[];
   classDatabaseScripts: SavedScriptItem[];
+  examMaxScore?: number;
+  criteriaConfig?: GradingCriteriaConfigDoc | null;
   onClose: () => void;
   onOpenPlagiarismForStudent?: (studentUid: string) => void;
   onApplyCutsAndRegrade?: (params: {
@@ -73,6 +81,8 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
   submission,
   classExams,
   classDatabaseScripts,
+  examMaxScore,
+  criteriaConfig: providedCriteriaConfig,
   onClose,
   onOpenPlagiarismForStudent,
   onApplyCutsAndRegrade,
@@ -196,6 +206,36 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
     }
   }, [showCuts, initialAutoDetails, cutsWereEditedManually, draftCuts.length, savedCutsFallback]);
 
+  const effectiveMaxScore = useMemo(() => {
+    if (typeof examMaxScore === 'number' && Number.isFinite(examMaxScore) && examMaxScore > 0) {
+      return Math.round(examMaxScore * 100) / 100;
+    }
+    const stored = submission.autoGradeDetails?.maxScore ?? submission.examMaxScore;
+    return typeof stored === 'number' && Number.isFinite(stored) && stored > 0
+      ? Math.round(stored * 100) / 100
+      : 100;
+  }, [examMaxScore, submission.autoGradeDetails?.maxScore, submission.examMaxScore]);
+
+  const [liveCriteriaConfig, setLiveCriteriaConfig] = useState<GradingCriteriaConfigDoc>(
+    () => providedCriteriaConfig || getCachedGradingCriteriaConfigSync()
+  );
+
+  useEffect(() => {
+    if (providedCriteriaConfig) {
+      setLiveCriteriaConfig(providedCriteriaConfig);
+      return;
+    }
+    let mounted = true;
+    getGradingCriteriaConfig()
+      .then((cfg) => {
+        if (mounted) setLiveCriteriaConfig(cfg);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [providedCriteriaConfig]);
+
   const livePreviewDetails = useMemo<AutoGradeDetails | null>(() => {
     if (!showCuts || draftCuts.length === 0) return null;
     try {
@@ -204,6 +244,8 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
         answerKeySql: activeAnswerKeySql,
         setupDatabaseScripts: relevantSetupScripts,
         strictness,
+        maxScore: effectiveMaxScore,
+        criteriaConfig: liveCriteriaConfig,
         gradingOrigin: 'individual',
         customQuestionCuts: draftCuts,
         examTemplateSql: activeTemplateSql,
@@ -218,6 +260,8 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
     normalizedContent,
     relevantSetupScripts,
     strictness,
+    effectiveMaxScore,
+    liveCriteriaConfig,
     activeTemplateSql,
   ]);
 
@@ -298,6 +342,8 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
         answerKeySql: activeAnswerKeySql,
         setupDatabaseScripts: relevantSetupScripts,
         strictness,
+        maxScore: effectiveMaxScore,
+        criteriaConfig: liveCriteriaConfig,
         gradingOrigin: 'individual',
         ...(cutsWereEditedManually && draftCuts.length > 0 ? { customQuestionCuts: draftCuts } : {}),
         examTemplateSql: activeTemplateSql,
@@ -496,7 +542,7 @@ export const SubmissionOriginalViewerModal: React.FC<SubmissionOriginalViewerMod
             <div className="flex flex-wrap items-center gap-2">
               {livePreviewDetails && (
                 <div className="px-2.5 py-1 rounded-lg border border-emerald-500/35 bg-emerald-500/15 text-xs font-semibold text-emerald-400">
-                  Prévia da Nota: {livePreviewDetails.score.toFixed(1)} / 100 •{' '}
+                  Prévia da Nota: {formatScorePoints(livePreviewDetails.score)} / {effectiveMaxScore} •{' '}
                   {livePreviewDetails.passedQueries}/{livePreviewDetails.totalQueries} exata(s)
                 </div>
               )}

@@ -893,14 +893,18 @@ export const MyClassView: React.FC<MyClassViewProps> = ({
                         </p>
                       </div>
 
-                      {sub.gradePublished ? (
+                      {sub.gradePublished ? (() => {
+                        const subMaxScore = sub.autoGradeDetails?.maxScore ?? sub.examMaxScore ?? 100;
+                        const numericGrade = Number(sub.grade ?? 0);
+                        return (
                         <div className="flex items-center gap-2 flex-wrap">
                           <span
                             className={`px-3 py-1 rounded-xl text-sm font-black border ${getGradeBadgeClasses(
-                              Number(sub.grade ?? 0)
+                              numericGrade,
+                              subMaxScore
                             )}`}
                           >
-                            Nota: {Number(sub.grade ?? 0).toFixed(1)} / 100
+                            Nota: {numericGrade.toFixed(1)} / {subMaxScore}
                           </span>
                           <button
                             type="button"
@@ -913,7 +917,8 @@ export const MyClassView: React.FC<MyClassViewProps> = ({
                             <span>Ver Correção Completa</span>
                           </button>
                         </div>
-                      ) : (
+                        );
+                      })() : (
                         <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-400 border border-amber-500/30 text-[11px] font-semibold">
                           ⏳ Aguardando Correção / Publicação
                         </span>
