@@ -5091,3 +5091,13 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
 1. **`types/index.ts` & `gradingCriteriaConfig.ts` & `AdminGradingCriteriaView.tsx`:** Adicionado `'reordered_columns'` ao catálogo (agora 12 critérios configuráveis no Admin), configurado padrão `0,5% único` nos perfis Leve/Normal/Rigoroso e atualizado contador dinâmico `/{GRADING_CRITERIA_ORDER.length} ativos`.
 2. **`services/autoGraderService.ts`:** Generalizado `findExpectedColumnProjection` / `inferColumnMappingForPartialOverlap` + `areSameColumnNamesReordered` para detectar colunas corretas em ordem invertida (inclusive com 0 linhas ou valores simétricos), aplicar `reordered_columns` sem descontar em `row_overlap` e bloquear dupla penalização de `divergent_rows` via `hasPriorStructuralDeduction`.
 3. **Validação (`runQualityTests.mjs`):** Adicionado teste `22.4` cobrindo ordem invertida em 3 níveis, valores simétricos, ausência de dupla penalização em falta de `WHERE` e disparo exclusivo de `divergent_rows` em erro lógico de condição.
+
+---
+
+### Prompt 86
+> `aqui também esta horrivel a leitura corrija as cores como fizemos nas outras telas`
+
+**Diagnóstico & Ações Executadas:**
+1. **`QuestionCriteriaBadges.tsx`:** A pílula interna de desconto (`-X,X pts`) utilizava `bg-rose-500/20` dentro de um chip `bg-rose-500/15`, que em modo claro/bege colapsavam ambos para `#FECDD3` (mesmo tom do fundo) enquanto classes `dark:text-*` pré-`6139e26` lavavam o texto. Alterada a pílula interna para `bg-rose-600 border-rose-500 text-white` (e bônus para `bg-sky-600 border-sky-500 text-white`), criando contraste nítido branco sobre carmesim/azul em todos os temas.
+2. **`MyClassView.tsx`:** Adicionada a classe `.teacher-theme-scope` no contêiner raiz para garantir alto contraste WCAG AAA também na visualização de notas/correções da turma em modo claro/bege.
+3. **Validação (`runQualityTests.mjs` & Build):** Atualizado teste `22.3` para assegurar `bg-rose-600 border border-rose-500 text-white` em `QuestionCriteriaBadges.tsx` e `teacher-theme-scope` em `MyClassView.tsx`; validado `npm --prefix frontend run test:quality` (**81/81 aprovados**) e `npm --prefix frontend run build`.

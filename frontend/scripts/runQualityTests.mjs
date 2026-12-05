@@ -2800,10 +2800,16 @@ await runTest('22.3 Tema adaptativo em Critérios/Pedágios (sem dark: vs OS, te
     path.join(FRONTEND_DIR, 'src/components/QuestionCriteriaBadges.tsx'),
     'utf8'
   );
+  const myClassSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/MyClassView.tsx'),
+    'utf8'
+  );
 
   assert.ok(indexCssSrc.includes('@custom-variant dark (&:where(html:not(.light):not(.beige)'));
   assert.ok(indexCssSrc.includes('.text-indigo-200') && indexCssSrc.includes('bg-indigo-500/1'));
   assert.ok(modalSrc.includes('teacher-theme-scope') && modalSrc.includes('inline-flex flex-nowrap items-center rounded-xl'));
+  assert.ok(myClassSrc.includes('teacher-theme-scope'));
+  assert.ok(badgesSrc.includes('bg-rose-600 border border-rose-500 text-white'));
   assert.equal(modalSrc.includes('dark:text-'), false, 'GradingCriteriaModal não deve depender de dark:text-*');
   assert.equal(adminCriteriaSrc.includes('dark:text-'), false, 'AdminGradingCriteriaView não deve depender de dark:text-*');
   assert.equal(badgesSrc.includes('dark:text-'), false, 'QuestionCriteriaBadges não deve depender de dark:text-*');

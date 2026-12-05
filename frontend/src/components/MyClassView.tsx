@@ -732,7 +732,7 @@ export const MyClassView: React.FC<MyClassViewProps> = ({
       : undefined;
 
   return (
-    <div className="flex-1 flex flex-col overflow-hidden bg-[var(--bg-primary)]">
+    <div className="teacher-theme-scope flex-1 flex flex-col overflow-hidden bg-[var(--bg-primary)]">
       {/* Cabeçalho Superior de Minha Classe / Chat */}
       <div className="px-6 py-4 bg-[var(--bg-surface)] border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-3 min-w-0">

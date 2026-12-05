@@ -76,13 +76,13 @@ export const QuestionCriteriaBadges: React.FC<QuestionCriteriaBadgesProps> = ({
                 <span className="font-bold">{prefix}</span>
                 <span>{c.label}</span>
                 {hasDeduction && (
-                  <span className="px-1.5 py-0.2 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 font-mono text-[10px] font-bold">
+                  <span className="px-1.5 py-0.2 rounded bg-rose-600 border border-rose-500 text-white font-mono text-[10px] font-bold shadow-xs">
                     -{fmtPts(c.deductedPoints)}
                     {modeDetail ? ` (${modeDetail})` : ''}
                   </span>
                 )}
                 {c.status === 'bonus' && c.earnedPoints > 0 && (
-                  <span className="px-1.5 py-0.2 rounded bg-sky-500/20 border border-sky-500/40 text-sky-300 font-mono text-[10px] font-bold">
+                  <span className="px-1.5 py-0.2 rounded bg-sky-600 border border-sky-500 text-white font-mono text-[10px] font-bold shadow-xs">
                     +{fmtPts(c.earnedPoints)}
                   </span>
                 )}
