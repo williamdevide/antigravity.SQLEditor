@@ -83,8 +83,8 @@ export const GRADING_CRITERION_CATALOG: Record<GradingCriterionId, CriterionCata
   },
   wrong_ordering: {
     id: 'wrong_ordering',
-    label: 'Ordenação (ORDER BY) incorreta',
-    description: 'ORDER BY presente, porém os registros retornaram em ordem diferente da exigida.',
+    label: 'Ordenação (ORDER BY presente) incorreta',
+    description: 'ORDER BY está presente na consulta, porém os registros retornaram em ordem diferente da exigida (ex.: ASC em vez de DESC). Se o ORDER BY faltar por inteiro, aplica-se Cláusula obrigatória ausente.',
   },
   divergent_rows: {
     id: 'divergent_rows',

@@ -5117,3 +5117,21 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
 2. **`services/autoGraderService.ts`:** Implementada classificação `isMissingTableRuntimeError`, `isMissingColumnRuntimeError` e `isRealSyntaxError` para roteamento sem dupla penalização em `syntax`, `tables` e `col_count`, além de trava anti-abuso restrita a consultas sem tabela (`actFeat.tables.size === 0`).
 3. **`AdminGradingCriteriaView.tsx` & `GradingCriteriaModal.tsx`:** Atualizadas legendas e cards informativos explicando a ausência de tetos ocultos e o tratamento sem sobreposição.
 4. **Validação (`runQualityTests.mjs`):** Adicionado teste `22.5` validando migração `v1 -> v2`, cenário exato `tb_parciente` (`9,5 / 10,0` apenas com `-0,5 pt` da tabela), `Column does not exist` sem dupla punição, erro real de sintaxe (`FRM`) e trava `SELECT 1;` (`<= 15%`).
+
+---
+
+### Prompt 88
+> `/agente-orquestrador /grill-me /goal verifique porque alguns criterios não estão sendo obedecidos. por exemplo nessa questão na tabela de criterios o erro no order by é 5% unico, mas na questão aparece 10% por ocorrencia. alem disso porque nas questões alguns shapes dos erros estão hora amarelo hora vermelho`
+
+**Diagnóstico & Decisões `/grill-me` aplicadas:**
+- **Por que apareceu `ORDER BY (10%)` em vez de `5% único`:** Além de serem dois critérios distintos na tabela (`Cláusula obrigatória ausente = 10%` vs `Ordenação com ORDER BY presente incorreta = 5%`), na Questão #2 o aluno digitou `;;` no meio da consulta (`FROM tb_procedimentos;; ROUND(...);; WHERE ... ORDER BY ...`). O avaliador rodava apenas o 1º fragmento, acusando falsamente falta de `ROUND`, `WHERE` e `ORDER BY`!
+- **Por que shapes ficavam hora amarelos, hora vermelhos:** Critérios com acerto parcial dentro do grupo (ex.: acertou `UPPER` e faltou `ROUND`) recebiam `status: 'partial'` (amarelo), enquanto cláusulas ausentes recebiam `status: 'error'` (vermelho), mesmo ambos descontando pontos.
+- **Resoluções aprovadas:**
+  1. Padronizar cores dos shapes: todo critério com desconto (`deductedPoints > 0`) exibe **Vermelho (`✗`)**; acertos sem desconto ficam **Verde (`✓`)**; **Amarelo (`⚠`)** fica reservado apenas para avisos/parciais informativos sem perda de pontos.
+  2. Em blocos fragmentados por `;` / `;;`, manter a validação de execução/sintaxe do trecho, mas consolidar as funções, tabelas e cláusulas de todo o bloco da questão (`mergeBlockSqlFeatures`) para não penalizar falsamente `ROUND`/`WHERE`/`ORDER BY` já escritos na resposta; e tornar explícitos os rótulos `Faltou cláusula obrigatória ...` vs `Ordenação divergente (ORDER BY presente, ordem diferente do gabarito)`.
+
+**Ações Executadas:**
+1. **`QuestionCriteriaBadges.tsx`:** Adicionada regra visual uniforme baseada em `hasDeduction` para `criterionItems` e também para `breakdown` legado com `(-X pt)`.
+2. **`autoGraderService.ts` & `gradingCriteriaConfig.ts`:** Criada `mergeBlockSqlFeatures`, atualizada `evaluateQuestionSlot` para consolidar características estruturais quando `slotStmts.length > 1` sem `best.passed`, corrigido `rowsMatchForExact` para respeitar `areRowsOrderEqual` quando o gabarito exige `ORDER BY` (impedindo 100% acidental em `ASC` vs `DESC`), padronizado `status: 'error'` para qualquer item com `deductedPoints > 0` e diferenciados os rótulos das Regras 9 e 10.
+3. **`TeacherPanelView.tsx` & `ExamGradingModal.tsx`:** Sincronização via `await getGradingCriteriaConfig()` diretamente antes de cada correção em lote ou individual.
+4. **Validação (`runQualityTests.mjs`):** Adicionado teste `22.6` cobrindo o cenário exato de `;;` na Questão #2, cor uniforme em deduções, distinção `wrong_ordering (5%)` vs `missing_clause (10%)` e refresh automático.

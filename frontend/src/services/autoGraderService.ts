@@ -934,12 +934,14 @@ function formatDeductionTag(deductedPoints: number): string {
 }
 
 function formatBreakdownLineFromCriterion(c: AutoGradeCriterionItem): string {
+  const effectiveStatus =
+    c.deductedPoints > 0 && c.status !== 'bonus' ? 'error' : c.status;
   const prefix =
-    c.status === 'ok'
+    effectiveStatus === 'ok'
       ? '✓'
-      : c.status === 'partial'
+      : effectiveStatus === 'partial'
       ? '⚠'
-      : c.status === 'bonus'
+      : effectiveStatus === 'bonus'
       ? '+'
       : '✗';
   if (c.status === 'bonus' && c.earnedPoints > 0) {
@@ -977,6 +979,31 @@ function buildModeTag(
 }
 
 /**
+ * Combina características estruturais (funções, tabelas, cláusulas, aliases) de múltiplos
+ * fragmentos SQL pertencentes ao mesmo bloco de questão (ex.: quando o aluno digitou ';' ou ';;' no meio).
+ */
+function mergeBlockSqlFeatures(
+  primaryStmt: string,
+  allStmts: string[]
+): SqlStructuralFeatures {
+  const merged = extractSqlFeatures(primaryStmt);
+  for (const st of allStmts) {
+    if (st === primaryStmt) continue;
+    const f = extractSqlFeatures(st);
+    if (!merged.verb && f.verb) merged.verb = f.verb;
+    merged.joinCount += f.joinCount;
+    f.tables.forEach((v) => merged.tables.add(v));
+    f.selectItems.forEach((v) => merged.selectItems.add(v));
+    f.aggregates.forEach((v) => merged.aggregates.add(v));
+    f.clauses.forEach((v) => merged.clauses.add(v));
+    f.literals.forEach((v) => merged.literals.add(v));
+    f.functions.forEach((v) => merged.functions.add(v));
+    f.aliases.forEach((v) => merged.aliases.add(v));
+  }
+  return merged;
+}
+
+/**
  * Avalia dedutivamente uma questão individual a partir de 100% do seu valor,
  * aplicando os pesos (% da questão) e modos (Único / Por Ocorrência / Proporcional) configurados pelo Administrador.
  */
@@ -987,7 +1014,8 @@ function evaluateQuestionProportional(
   maxPoints: number,
   matchNote?: string,
   strictness: AutoGradeStrictness = 'normal',
-  criteriaConfig?: GradingCriteriaConfigDoc
+  criteriaConfig?: GradingCriteriaConfigDoc,
+  structuralOverrideFeat?: SqlStructuralFeatures
 ): AutoGradeQueryDetail {
   const roundedMax = roundPoints(maxPoints);
   const effectiveConfig = criteriaConfig || DEFAULT_GRADING_CRITERIA_CONFIG;
@@ -1032,7 +1060,7 @@ function evaluateQuestionProportional(
   const actualSummary = matchNote ? `${actualSummaryBase} (${matchNote})` : actualSummaryBase;
 
   const expFeat = extractSqlFeatures(exp.statement);
-  const actFeat = extractSqlFeatures(act.statement);
+  const actFeat = structuralOverrideFeat || extractSqlFeatures(act.statement);
   const aliasRule = getRuleFromProfile(profile, 'divergent_alias');
   const reorderedColsRule = getRuleFromProfile(profile, 'reordered_columns');
 
@@ -1050,8 +1078,12 @@ function evaluateQuestionProportional(
     !act.error &&
     (areSameColumnNamesReordered(exp.columns, act.columns) || emptyColsReordered);
 
+  const rowsMatchForExact = expFeat.clauses.has('ORDER BY')
+    ? areRowsOrderEqual(exp.rows, act.rows)
+    : areResultSetsEquivalent(exp.rows, act.rows);
+
   // Caso 100% equivalente no resultado da execução (avalia apenas alias caso o Admin tenha ativado)
-  if (!exp.error && !act.error && areResultSetsEquivalent(exp.rows, act.rows) && !sameRowsButReorderedNames) {
+  if (!exp.error && !act.error && rowsMatchForExact && !sameRowsButReorderedNames) {
     const missingAliases =
       aliasRule.enabled && aliasRule.weightPercent > 0 && expFeat.aliases.size > 0
         ? Array.from(expFeat.aliases).filter((al) => !actFeat.aliases.has(al))
@@ -1654,9 +1686,9 @@ function evaluateQuestionProportional(
         label:
           isUnique && idx > 0
             ? `Faltou cláusula ${cl} (penalidade única já aplicada)`
-            : `Faltou cláusula ${cl}${
-                share > 0 ? ` (${formatPenaltyPercent(share)})` : ''
-              }`,
+            : `Faltou cláusula ${cl} (cláusula obrigatória ausente${
+                share > 0 ? ` • ${formatPenaltyPercent(share)}` : ''
+              })`,
         status: 'error',
         dedPct: share,
         occurrences: 1,
@@ -1697,10 +1729,10 @@ function evaluateQuestionProportional(
         const orderPct = computeRulePenaltyPercent(orderRule, 1);
         rawEntries.push({
           key: 'wrong_ordering',
-          label: `Ordenação (ORDER BY) divergente do gabarito${
+          label: `Ordenação divergente (ORDER BY presente, ordem diferente do gabarito)${
             orderPct > 0 ? ` (${buildModeTag(orderRule, 1)})` : ''
           }`,
-          status: orderPct > 0 ? 'partial' : 'ok',
+          status: orderPct > 0 ? 'error' : 'ok',
           dedPct: orderPct,
           occurrences: 1,
           weightPercent: orderRule.weightPercent,
@@ -1849,10 +1881,12 @@ function evaluateQuestionProportional(
   const criterionItems: AutoGradeCriterionItem[] = rawEntries.map((entry) => {
     const effPct = entry.dedPct * scaleFactor;
     const deductedPoints = roundPoints(maxPoints * (effPct / 100));
+    const finalStatus: AutoGradeCriterionItem['status'] =
+      deductedPoints > 0 && entry.status !== 'bonus' ? 'error' : entry.status;
     return {
       key: entry.key,
       label: entry.label,
-      status: entry.status,
+      status: finalStatus,
       maxPoints: deductedPoints,
       earnedPoints: 0,
       deductedPoints,
@@ -2238,16 +2272,36 @@ function evaluateQuestionSlot(params: {
         criteriaConfig
       )
     );
-    let best = candidates[0];
+    let bestIdx = 0;
     for (let i = 1; i < candidates.length; i++) {
       const c = candidates[i];
-      if (c.passed && !best.passed) {
-        best = c;
-      } else if (c.passed === best.passed && (c.earnedPoints ?? 0) >= (best.earnedPoints ?? 0)) {
-        best = c;
+      const bestCurr = candidates[bestIdx];
+      if (c.passed && !bestCurr.passed) {
+        bestIdx = i;
+      } else if (c.passed === bestCurr.passed && (c.earnedPoints ?? 0) >= (bestCurr.earnedPoints ?? 0)) {
+        bestIdx = i;
       }
     }
+    let best = candidates[bestIdx];
     const combinedSql = slotStmts.map((s) => s.statement).join(';\n');
+    // Se nenhum fragmento isolado passou 100%, consolida as funções/cláusulas/tabelas do bloco todo
+    // para evitar falso erro de "faltou função/cláusula" quando o aluno digitou ';' ou ';;' no meio da resposta.
+    if (!best.passed) {
+      const mergedFeat = mergeBlockSqlFeatures(
+        slotStmts[bestIdx].statement,
+        slotStmts.map((s) => s.statement)
+      );
+      best = evaluateQuestionProportional(
+        label,
+        exp,
+        slotStmts[bestIdx],
+        questionWeight,
+        matchNote,
+        strictness,
+        criteriaConfig,
+        mergedFeat
+      );
+    }
     const infoNote = `ℹ Bloco da questão contém ${slotStmts.length} instruções SQL; avaliada a melhor correspondência sem deslocar as seguintes`;
     evaluated = {
       ...best,

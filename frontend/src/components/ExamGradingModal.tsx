@@ -173,7 +173,7 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
     }
   }, [initialSubmission]);
 
-  const handleRunAutoGrade = (ignoreManualCuts = false) => {
+  const handleRunAutoGrade = async (ignoreManualCuts = false) => {
     const selectedExamObj = classExams.find((e) => e.id === selectedExamId);
     const keepCuts =
       !ignoreManualCuts &&
@@ -183,13 +183,21 @@ export const ExamGradingModal: React.FC<ExamGradingModalProps> = ({
         ? autoDetails.questionCuts
         : undefined;
 
+    let activeCfg = liveCriteriaConfig;
+    try {
+      activeCfg = await getGradingCriteriaConfig();
+      setLiveCriteriaConfig(activeCfg);
+    } catch {
+      // Fallback para config já carregada
+    }
+
     const details = autoGradeStudentSubmission({
       studentSql: currentSubmission.content,
       answerKeySql,
       setupDatabaseScripts: classDatabaseScripts.map((d) => d.content),
       strictness: selectedStrictness,
       maxScore: effectiveMaxScore,
-      criteriaConfig: liveCriteriaConfig,
+      criteriaConfig: activeCfg,
       gradingOrigin: 'individual',
       ...(keepCuts ? { customQuestionCuts: keepCuts } : {}),
       examTemplateSql: selectedExamObj?.content || '',

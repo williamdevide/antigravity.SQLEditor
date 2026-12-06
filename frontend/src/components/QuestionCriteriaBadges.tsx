@@ -34,25 +34,36 @@ export const QuestionCriteriaBadges: React.FC<QuestionCriteriaBadgesProps> = ({
       <div className="space-y-2">
         <div className="flex flex-wrap gap-1.5">
           {criteria.map((c, idx) => {
-            const chipClasses =
-              c.status === 'ok'
-                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+            const hasDeduction = c.deductedPoints > 0;
+            // Padrão uniforme de cores:
+            // Perdeu pontos (> 0) -> Vermelho (✗) | Aviso/parcial sem perda -> Amarelo (⚠) | Bônus -> Azul (+) | Correto/sem perda -> Verde (✓)
+            const visualStatus: 'ok' | 'partial' | 'error' | 'bonus' =
+              c.status === 'bonus'
+                ? 'bonus'
+                : hasDeduction
+                ? 'error'
                 : c.status === 'partial'
+                ? 'partial'
+                : 'ok';
+
+            const chipClasses =
+              visualStatus === 'ok'
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : visualStatus === 'partial'
                 ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                : c.status === 'bonus'
+                : visualStatus === 'bonus'
                 ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
                 : 'bg-rose-500/15 border-rose-500/40 text-rose-300';
 
             const prefix =
-              c.status === 'ok'
+              visualStatus === 'ok'
                 ? '✓'
-                : c.status === 'partial'
+                : visualStatus === 'partial'
                 ? '⚠'
-                : c.status === 'bonus'
+                : visualStatus === 'bonus'
                 ? '+'
                 : '✗';
 
-            const hasDeduction = c.deductedPoints > 0;
             const hasPercentMeta =
               typeof c.deductedPercent === 'number' && c.deductedPercent > 0;
 
@@ -109,22 +120,29 @@ export const QuestionCriteriaBadges: React.FC<QuestionCriteriaBadgesProps> = ({
     <div className="space-y-2">
       {breakdown.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
-          {breakdown.map((b, bIdx) => (
-            <span
-              key={bIdx}
-              className={`px-2.5 py-1 rounded-lg text-[10.5px] border font-medium ${
-                b.startsWith('✓')
-                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                  : b.startsWith('⚠')
-                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                  : b.startsWith('+')
-                  ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
-                  : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
-              }`}
-            >
-              {b}
-            </span>
-          ))}
+          {breakdown.map((b, bIdx) => {
+            const hasLineDeduction = /\(-[\d.,]+\s*pt/i.test(b);
+            const displayLine =
+              hasLineDeduction && b.startsWith('⚠') ? `✗${b.slice(1)}` : b;
+            return (
+              <span
+                key={bIdx}
+                className={`px-2.5 py-1 rounded-lg text-[10.5px] border font-medium ${
+                  hasLineDeduction
+                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                    : b.startsWith('✓')
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : b.startsWith('⚠')
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                    : b.startsWith('+')
+                    ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                    : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                }`}
+              >
+                {displayLine}
+              </span>
+            );
+          })}
         </div>
       )}
 

@@ -2223,6 +2223,8 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
 
     try {
       setIsBatchGrading(true);
+      const freshConfig = await getGradingCriteriaConfig();
+      setLiveGradingConfig(freshConfig);
       setBatchGradeProgress({
         done: 0,
         total: targetGroups.length,
@@ -2256,7 +2258,7 @@ export const TeacherPanelView: React.FC<TeacherPanelViewProps> = ({
           setupDatabaseScripts: classDbMaterials.map((d) => d.content),
           strictness: batchGradeStrictness,
           maxScore: procMaxScore,
-          criteriaConfig: liveGradingConfig,
+          criteriaConfig: freshConfig,
           gradingOrigin: 'batch',
           ...(keepManualCuts ? { customQuestionCuts: sub.autoGradeDetails!.questionCuts } : {}),
           examTemplateSql: selectedBatchExam?.content || '',

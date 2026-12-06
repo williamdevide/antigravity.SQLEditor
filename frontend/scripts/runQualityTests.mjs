@@ -2992,6 +2992,106 @@ await runTest('22.5 Migração v1->v2 limpa tetos legados, Tabela/Coluna inexist
   assert.ok(resTrivial.score <= 15, `SELECT 1 sem tabela deve manter trava anti-abuso <= 15 (obteve ${resTrivial.score})`);
 });
 
+await runTest('22.6 Bloco com ;; consolida funções/cláusulas da questão e padroniza shapes (perda=vermelho, aviso=amarelo)', () => {
+  const setupSql = [
+    'CREATE TABLE tb_procedimentos (id INT, nome_procedimento VARCHAR(60), categoria VARCHAR(30), preco DECIMAL(10,2));',
+    "INSERT INTO tb_procedimentos VALUES (1, 'Limpeza', 'Facial', 120.00), (2, 'Drenagem', 'Corporal', 200.00);",
+  ];
+  const answerKeySql = `
+    -- 1. Lista simples
+    SELECT nome_procedimento FROM tb_procedimentos;
+    -- 2. Padronização e reajuste
+    SELECT UPPER(nome_procedimento) AS procedimento_maiusculo, categoria, preco, ROUND(preco * 1.15, 2) AS preco_reajustado
+    FROM tb_procedimentos
+    WHERE categoria IN ('Facial', 'Corporal')
+    ORDER BY preco DESC;
+  `;
+  const studentSql = `
+    -- 1.
+    SELECT nome_procedimento FROM tb_procedimentos;
+    -- 2.
+    SELECT UPPER(nome_procedimento) FROM tb_procedimentos, categoria AND preco, (preco * 1.15) AS preco_reajustado FROM tb_procedimentos;;
+    ROUND(preco, 2) FROM tb_procedimentos;;
+    WHERE categoria IN ('Facial', 'Corporal'), ORDER BY preco DESC;
+  `;
+
+  const cfg = gradingConfigUtils.cloneGradingCriteriaConfig(
+    gradingConfigUtils.DEFAULT_GRADING_CRITERIA_CONFIG
+  );
+  cfg.profiles.lenient.rules = cfg.profiles.lenient.rules.map((r) => {
+    if (r.id === 'syntax_error') return { ...r, weightPercent: 15, countingMode: 'unique' };
+    if (r.id === 'missing_or_wrong_function') return { ...r, weightPercent: 30, countingMode: 'per_occurrence', maxDeductionPercent: 40 };
+    if (r.id === 'missing_clause') return { ...r, weightPercent: 10, countingMode: 'per_occurrence', maxDeductionPercent: 45 };
+    if (r.id === 'wrong_ordering') return { ...r, weightPercent: 5, countingMode: 'unique' };
+    return r;
+  });
+
+  const res = autoGrader.autoGradeStudentSubmission({
+    studentSql,
+    answerKeySql,
+    setupDatabaseScripts: setupSql,
+    strictness: 'lenient',
+    maxScore: 20, // Q1 = 10 pts, Q2 = 10 pts
+    criteriaConfig: cfg,
+  });
+
+  const q2 = res.items[1];
+  assert.equal(q2.maxPoints, 10);
+  // Mesmo com ;; no meio da Questão 2, ROUND, WHERE e ORDER BY presentes no bloco devem ser reconhecidos!
+  assert.equal(q2.earnedPoints, 8.5, `Esperado 8.5 (apenas -15% syntax), obteve ${q2.earnedPoints}`);
+  const q2Criteria = q2.criterionItems || [];
+  assert.equal(q2Criteria.some((c) => c.key === 'clause_where' && c.deductedPoints > 0), false);
+  assert.equal(q2Criteria.some((c) => c.key === 'clause_order_by' && c.deductedPoints > 0), false);
+  assert.equal(q2Criteria.some((c) => c.key === 'aggregates' && c.deductedPoints > 0), false);
+
+  // Regra visual uniforme: todo critério com desconto > 0 tem status 'error' (vermelho)
+  for (const item of res.items) {
+    assert.ok(
+      (item.criterionItems || []).every((c) => c.deductedPoints <= 0 || c.status === 'error'),
+      'Todo critério com desconto > 0 deve ter status error (vermelho)'
+    );
+  }
+
+  // ORDER BY presente em direção errada aplica wrong_ordering (5% único) e NÃO missing_clause (10%)
+  const resWrongOrder = autoGrader.autoGradeStudentSubmission({
+    studentSql: `
+      -- 1.
+      SELECT nome_procedimento FROM tb_procedimentos;
+      -- 2.
+      SELECT UPPER(nome_procedimento) AS procedimento_maiusculo, categoria, preco, ROUND(preco * 1.15, 2) AS preco_reajustado
+      FROM tb_procedimentos
+      WHERE categoria IN ('Facial', 'Corporal')
+      ORDER BY preco ASC;
+    `,
+    answerKeySql,
+    setupDatabaseScripts: setupSql,
+    strictness: 'lenient',
+    maxScore: 20,
+    criteriaConfig: cfg,
+  });
+  const q2Order = resWrongOrder.items[1];
+  const orderEntry = (q2Order.criterionItems || []).find((c) => c.key === 'wrong_ordering');
+  assert.ok(orderEntry && orderEntry.deductedPercent === 5 && orderEntry.deductedPoints === 0.5 && orderEntry.status === 'error');
+  assert.equal(q2Order.earnedPoints, 9.5);
+
+  // Badges + refresh automático antes da correção
+  const badgesSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/QuestionCriteriaBadges.tsx'),
+    'utf8'
+  );
+  const teacherSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/TeacherPanelView.tsx'),
+    'utf8'
+  );
+  const gradingModalSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/ExamGradingModal.tsx'),
+    'utf8'
+  );
+  assert.ok(badgesSrc.includes('hasDeduction\n                ? \'error\'\n                : c.status === \'partial\'') || badgesSrc.includes("const visualStatus: 'ok' | 'partial' | 'error' | 'bonus'"));
+  assert.ok(teacherSrc.includes('const freshConfig = await getGradingCriteriaConfig()'));
+  assert.ok(gradingModalSrc.includes('activeCfg = await getGradingCriteriaConfig()'));
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);
