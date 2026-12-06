@@ -1380,17 +1380,36 @@ function evaluateQuestionProportional(
         }),
   });
 
-  // 2. Erro de Sintaxe / Execução SQL
+  // 2. Erro de Sintaxe / Execução SQL (evita dupla penalização se o erro for apenas nome de tabela ou coluna)
   const hasSyntaxError = Boolean(act.error);
-  const syntaxPct = hasSyntaxError ? computeRulePenaltyPercent(syntaxRule, 1) : 0;
+  const rawErrMsg = act.error || '';
+  const isMissingTableRuntimeError =
+    hasSyntaxError &&
+    /(?:table\s+does\s+not\s+exist|unknown\s+table|no\s+such\s+table|tabela\s+.*\s+n[aã]o\s+existe)/i.test(
+      rawErrMsg
+    );
+  const isMissingColumnRuntimeError =
+    hasSyntaxError &&
+    !isMissingTableRuntimeError &&
+    /(?:column\s+does\s+not\s+exist|unknown\s+column|no\s+such\s+column|coluna\s+.*\s+n[aã]o\s+existe)/i.test(
+      rawErrMsg
+    );
+  const isRealSyntaxError =
+    hasSyntaxError && !isMissingTableRuntimeError && !isMissingColumnRuntimeError;
+
+  const syntaxPct = isRealSyntaxError ? computeRulePenaltyPercent(syntaxRule, 1) : 0;
   rawEntries.push({
     key: 'syntax',
     label: !hasSyntaxError
       ? 'Executou sem erros de sintaxe'
-      : `Erro de execução: ${act.error}${syntaxPct > 0 ? ` (${buildModeTag(syntaxRule, 1)})` : ''}`,
-    status: !hasSyntaxError ? 'ok' : 'error',
+      : isMissingTableRuntimeError
+      ? `Execução interrompida por nome de tabela (${rawErrMsg}) — tratado apenas em Tabela`
+      : isMissingColumnRuntimeError
+      ? `Execução interrompida por nome de coluna (${rawErrMsg}) — tratado apenas em Colunas`
+      : `Erro de execução: ${rawErrMsg}${syntaxPct > 0 ? ` (${buildModeTag(syntaxRule, 1)})` : ''}`,
+    status: !hasSyntaxError ? 'ok' : isRealSyntaxError ? 'error' : 'partial',
     dedPct: syntaxPct,
-    ...(hasSyntaxError
+    ...(isRealSyntaxError
       ? {
           occurrences: 1,
           weightPercent: syntaxRule.weightPercent,
@@ -1402,22 +1421,28 @@ function evaluateQuestionProportional(
   // 3. Tabelas esperadas
   const missingTables = Array.from(expFeat.tables).filter((t) => !actFeat.tables.has(t));
   const tblSim = expFeat.tables.size > 0 ? jaccardSimilarity(expFeat.tables, actFeat.tables) : 1;
-  if (expFeat.tables.size > 0) {
+  if (expFeat.tables.size > 0 || isMissingTableRuntimeError) {
+    const tblErrCount =
+      missingTables.length > 0 ? missingTables.length : isMissingTableRuntimeError ? 1 : 0;
     const tblPct =
-      missingTables.length > 0 ? computeRulePenaltyPercent(tableRule, missingTables.length) : 0;
+      tblErrCount > 0 ? computeRulePenaltyPercent(tableRule, tblErrCount) : 0;
     rawEntries.push({
       key: 'tables',
       label:
-        missingTables.length === 0
+        tblErrCount === 0
           ? `Tabela(s) correta(s): ${Array.from(expFeat.tables).join(', ')}`
-          : `Tabela(s) ausente(s)/incorreta(s): ${missingTables.join(', ')}${
-              tblPct > 0 ? ` (${buildModeTag(tableRule, missingTables.length)})` : ''
+          : missingTables.length > 0
+          ? `Tabela(s) ausente(s)/incorreta(s): ${missingTables.join(', ')}${
+              tblPct > 0 ? ` (${buildModeTag(tableRule, tblErrCount)})` : ''
+            }`
+          : `Tabela inexistente na consulta (${rawErrMsg})${
+              tblPct > 0 ? ` (${buildModeTag(tableRule, tblErrCount)})` : ''
             }`,
-      status: missingTables.length === 0 ? 'ok' : tblSim > 0 ? 'partial' : 'error',
+      status: tblErrCount === 0 ? 'ok' : tblSim > 0 ? 'partial' : 'error',
       dedPct: tblPct,
-      ...(missingTables.length > 0
+      ...(tblErrCount > 0
         ? {
-            occurrences: missingTables.length,
+            occurrences: tblErrCount,
             weightPercent: tableRule.weightPercent,
             countingMode: tableRule.countingMode,
           }
@@ -1500,6 +1525,27 @@ function evaluateQuestionProportional(
         });
       }
     }
+  } else if (isMissingColumnRuntimeError) {
+    const expNormCols = new Set(
+      Array.from(expFeat.selectItems).map((c) => (c.includes('.') ? c.split('.').pop()! : c))
+    );
+    const actNormCols = new Set(
+      Array.from(actFeat.selectItems).map((c) => (c.includes('.') ? c.split('.').pop()! : c))
+    );
+    const missingByName = Array.from(expNormCols).filter((c) => c !== '*' && !actNormCols.has(c)).length;
+    const wrongColCount = Math.max(1, missingByName);
+    const missPct = computeRulePenaltyPercent(missingColsRule, wrongColCount);
+    rawEntries.push({
+      key: 'col_count',
+      label: `Coluna incorreta ou inexistente (${rawErrMsg})${
+        missPct > 0 ? ` (${buildModeTag(missingColsRule, wrongColCount)})` : ''
+      }`,
+      status: 'partial',
+      dedPct: missPct,
+      occurrences: wrongColCount,
+      weightPercent: missingColsRule.weightPercent,
+      countingMode: missingColsRule.countingMode,
+    });
   } else {
     rawEntries.push({
       key: 'col_count',
@@ -1737,9 +1783,9 @@ function evaluateQuestionProportional(
   const rawDeductedPct = rawEntries.reduce((acc, e) => acc + e.dedPct, 0);
   let remainingPct = Math.max(0, 100 - rawDeductedPct);
 
-  // Trava 1: Teto em erro de sintaxe/execução
+  // Trava 1: Teto opcional configurado pelo Admin em erro real de sintaxe/execução
   if (
-    hasSyntaxError &&
+    isRealSyntaxError &&
     profile.syntaxErrorCapPercent !== null &&
     remainingPct > profile.syntaxErrorCapPercent
   ) {
@@ -1755,7 +1801,7 @@ function evaluateQuestionProportional(
     });
   }
 
-  // Trava 2: Tabela incorreta E 0 linhas coincidentes
+  // Trava 2: Teto opcional configurado pelo Admin quando tabela está incorreta e 0 linhas coincidem
   if (
     expFeat.tables.size > 0 &&
     tblSim === 0 &&
@@ -1770,6 +1816,22 @@ function evaluateQuestionProportional(
       label: `Teto de ${formatPenaltyPercent(
         profile.wrongTableZeroRowsCapPercent
       )}: tabela incorreta e 0 linhas coincidentes`,
+      status: 'error',
+      dedPct: capLossPct,
+    });
+  } else if (
+    expFeat.tables.size > 0 &&
+    actFeat.tables.size === 0 &&
+    (hasSyntaxError || matchedRowsCount === 0) &&
+    remainingPct > 15
+  ) {
+    // Trava anti-abuso dedicada: protege contra consultas triviais sem tabela alguma (ex.: SELECT 1;),
+    // sem afetar consultas reais com erro de digitação no nome da tabela (ex.: FROM tb_parciente).
+    const capLossPct = roundPercent(remainingPct - 15);
+    remainingPct = 15;
+    rawEntries.push({
+      key: 'rule_cap',
+      label: 'Teto anti-abuso de 15%: consulta sem tabela referenciada',
       status: 'error',
       dedPct: capLossPct,
     });

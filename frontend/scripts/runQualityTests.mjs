@@ -2881,6 +2881,117 @@ await runTest('22.4 Colunas corretas em ordem diferente desconta 0,5% único (se
   assert.equal(resWrongCond.score, 65);
 });
 
+await runTest('22.5 Migração v1->v2 limpa tetos legados, Tabela/Coluna inexistente evita dupla punição e anti-abuso mantém SELECT 1 <= 15%', () => {
+  // 1) Config v1 vinda do Firestore (como na imagem: syntax=10%, table=5%, capSyntax=65, capTable=10)
+  // deve limpar os tetos herdados da v1 na migração para v2, preservando 100% os pesos configurados.
+  const v1Raw = gradingConfigUtils.cloneGradingCriteriaConfig(
+    gradingConfigUtils.DEFAULT_GRADING_CRITERIA_CONFIG
+  );
+  v1Raw.version = 1;
+  v1Raw.profiles.lenient.syntaxErrorCapPercent = 65;
+  v1Raw.profiles.lenient.wrongTableZeroRowsCapPercent = 10;
+  v1Raw.profiles.lenient.rules = v1Raw.profiles.lenient.rules.map((r) => {
+    if (r.id === 'syntax_error') return { ...r, weightPercent: 10, countingMode: 'unique' };
+    if (r.id === 'missing_or_wrong_table') return { ...r, weightPercent: 5, countingMode: 'per_occurrence' };
+    return r;
+  });
+
+  const migrated = gradingConfigUtils.normalizeGradingCriteriaConfig(v1Raw);
+  assert.equal(migrated.version, 2);
+  assert.equal(migrated.profiles.lenient.syntaxErrorCapPercent, null);
+  assert.equal(migrated.profiles.lenient.wrongTableZeroRowsCapPercent, null);
+  const synRule = gradingConfigUtils.getRuleFromProfile(migrated.profiles.lenient, 'syntax_error');
+  const tblRule = gradingConfigUtils.getRuleFromProfile(migrated.profiles.lenient, 'missing_or_wrong_table');
+  assert.equal(synRule.weightPercent, 10);
+  assert.equal(tblRule.weightPercent, 5);
+
+  // Teto explicitamente salvo já na v2 deve ser respeitado
+  const v2Explicit = gradingConfigUtils.cloneGradingCriteriaConfig(migrated);
+  v2Explicit.version = 2;
+  v2Explicit.profiles.lenient.syntaxErrorCapPercent = 70;
+  const keptV2 = gradingConfigUtils.normalizeGradingCriteriaConfig(v2Explicit);
+  assert.equal(keptV2.profiles.lenient.syntaxErrorCapPercent, 70);
+
+  // 2) Reprodução exata da Questão #1 da imagem: aluno digitou tb_parciente (em vez de tb_pacientes)
+  const setupSql = [
+    'CREATE TABLE tb_pacientes (id INT, nome_paciente VARCHAR(60), telefone VARCHAR(20), cidade VARCHAR(40));',
+    "INSERT INTO tb_pacientes VALUES (1, 'Ana', '1111', 'Ourinhos'), (2, 'Bruno', '2222', 'Assis');",
+  ];
+  const answerKeySql = `
+    SELECT nome_paciente, telefone, cidade
+    FROM tb_pacientes
+    WHERE cidade IN ('Ourinhos', 'Assis')
+    ORDER BY nome_paciente ASC;
+  `;
+  const studentTypoTableSql = `
+    SELECT nome_paciente, telefone, cidade
+    FROM tb_parciente
+    WHERE cidade IN ('OURINHOS','ASSIS')
+    ORDER BY nome_paciente ASC;
+  `;
+
+  const resTypoTable = autoGrader.autoGradeStudentSubmission({
+    studentSql: studentTypoTableSql,
+    answerKeySql,
+    setupDatabaseScripts: setupSql,
+    strictness: 'lenient',
+    maxScore: 10,
+    criteriaConfig: migrated,
+  });
+  // Deve descontar APENAS 5% da tabela (-0.5 pt), sem cobrar syntax_error e sem tetos ocultos!
+  assert.equal(resTypoTable.score, 9.5, `Esperado 9.5 (apenas -5% de tabela), obteve ${resTypoTable.score}`);
+  const typoItems = resTypoTable.items[0].criterionItems || [];
+  const synEntry = typoItems.find((c) => c.key === 'syntax');
+  const tblEntry = typoItems.find((c) => c.key === 'tables');
+  assert.ok(synEntry && synEntry.deductedPoints === 0, 'Table does not exist não deve cobrar syntax_error em dobro');
+  assert.ok(tblEntry && tblEntry.deductedPoints === 0.5, 'Deve cobrar exclusivamente missing_or_wrong_table (0.5 pt)');
+  assert.equal(typoItems.some((c) => c.key === 'rule_cap'), false, 'Não deve aplicar nenhum rule_cap oculto');
+
+  // 3) Coluna inexistente ("Column does not exist") cobra APENAS Colunas (sem syntax_error)
+  const resTypoCol = autoGrader.autoGradeStudentSubmission({
+    studentSql: `
+      SELECT nom_paciente, telefone, cidade
+      FROM tb_pacientes
+      WHERE cidade IN ('Ourinhos', 'Assis')
+      ORDER BY nome_paciente ASC;
+    `,
+    answerKeySql,
+    setupDatabaseScripts: setupSql,
+    strictness: 'lenient',
+    maxScore: 10,
+    criteriaConfig: migrated,
+  });
+  const colItems = resTypoCol.items[0].criterionItems || [];
+  const colSynEntry = colItems.find((c) => c.key === 'syntax');
+  const colCountEntry = colItems.find((c) => c.key === 'col_count');
+  assert.ok(colSynEntry && colSynEntry.deductedPoints === 0, 'Column does not exist não deve cobrar syntax_error em dobro');
+  assert.ok(colCountEntry && colCountEntry.deductedPoints === 1, 'Deve cobrar 10% (1.0 pt) de missing_columns no Leve');
+  assert.equal(resTypoCol.score, 9.0);
+
+  // 4) Erro real de sintaxe (FRM em vez de FROM) cobra syntax_error normalmente
+  const resRealSyntax = autoGrader.autoGradeStudentSubmission({
+    studentSql: "SELECT nome_paciente FRM tb_pacientes WHERE cidade IN ('Ourinhos');",
+    answerKeySql,
+    setupDatabaseScripts: setupSql,
+    strictness: 'lenient',
+    maxScore: 10,
+    criteriaConfig: migrated,
+  });
+  const realSynEntry = (resRealSyntax.items[0].criterionItems || []).find((c) => c.key === 'syntax');
+  assert.ok(realSynEntry && realSynEntry.deductedPoints === 1, 'Erro real de sintaxe deve cobrar syntax_error (10% = 1.0 pt)');
+
+  // 5) Anti-abuso mantido apenas para consulta vazia sem tabela (SELECT 1; <= 15%)
+  const resTrivial = autoGrader.autoGradeStudentSubmission({
+    studentSql: 'SELECT 1;',
+    answerKeySql,
+    setupDatabaseScripts: setupSql,
+    strictness: 'lenient',
+    maxScore: 100,
+    criteriaConfig: migrated,
+  });
+  assert.ok(resTrivial.score <= 15, `SELECT 1 sem tabela deve manter trava anti-abuso <= 15 (obteve ${resTrivial.score})`);
+});
+
 console.log(`\nResumo da Bateria: ${passedCount} passou(aram), ${failedCount} falhou(aram).`);
 if (failedCount > 0) {
   process.exit(1);

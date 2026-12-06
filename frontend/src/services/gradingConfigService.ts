@@ -67,6 +67,7 @@ export async function saveGradingCriteriaConfig(
   const now = new Date().toISOString();
   const normalized = normalizeGradingCriteriaConfig({
     ...config,
+    version: DEFAULT_GRADING_CRITERIA_CONFIG.version,
     updatedAt: now,
     updatedByUid: admin.uid,
     updatedByName: admin.displayName || 'Administrador',

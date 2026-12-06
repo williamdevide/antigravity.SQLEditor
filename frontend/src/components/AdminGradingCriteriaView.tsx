@@ -416,7 +416,7 @@ export const AdminGradingCriteriaView: React.FC<AdminGradingCriteriaViewProps> =
             <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-1.5">
               <label className="text-[11px] font-bold text-[var(--text-primary)] flex items-center justify-between">
                 <span>Teto máximo com Erro de Sintaxe (%)</span>
-                <span className="text-[10px] font-normal text-[var(--text-secondary)]">Opcional</span>
+                <span className="text-[10px] font-normal text-[var(--text-secondary)]">Desligado por padrão</span>
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -433,7 +433,7 @@ export const AdminGradingCriteriaView: React.FC<AdminGradingCriteriaViewProps> =
                   className="w-28 px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-indigo-500"
                 />
                 <span className="text-[11px] text-[var(--text-secondary)]">
-                  Limita a nota da questão a este % caso a query falhe na execução SQL.
+                  Opcional. Vazio = respeita apenas o peso % de erro de sintaxe real.
                 </span>
               </div>
             </div>
@@ -441,7 +441,7 @@ export const AdminGradingCriteriaView: React.FC<AdminGradingCriteriaViewProps> =
             <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-1.5">
               <label className="text-[11px] font-bold text-[var(--text-primary)] flex items-center justify-between">
                 <span>Teto c/ Tabela Errada e 0 Linhas (%)</span>
-                <span className="text-[10px] font-normal text-[var(--text-secondary)]">Opcional</span>
+                <span className="text-[10px] font-normal text-[var(--text-secondary)]">Desligado por padrão</span>
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -461,7 +461,7 @@ export const AdminGradingCriteriaView: React.FC<AdminGradingCriteriaViewProps> =
                   className="w-28 px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-indigo-500"
                 />
                 <span className="text-[11px] text-[var(--text-secondary)]">
-                  Trava pontuação alta acidental quando tabela errada retorna 0 registros.
+                  Opcional. Consultas sem tabela (ex.: SELECT 1;) já possuem trava automática de 15%.
                 </span>
               </div>
             </div>

@@ -5101,3 +5101,19 @@ aonde exibe o resultado da correção, o objeto está quebrando. os botões tamb
 1. **`QuestionCriteriaBadges.tsx`:** A pílula interna de desconto (`-X,X pts`) utilizava `bg-rose-500/20` dentro de um chip `bg-rose-500/15`, que em modo claro/bege colapsavam ambos para `#FECDD3` (mesmo tom do fundo) enquanto classes `dark:text-*` pré-`6139e26` lavavam o texto. Alterada a pílula interna para `bg-rose-600 border-rose-500 text-white` (e bônus para `bg-sky-600 border-sky-500 text-white`), criando contraste nítido branco sobre carmesim/azul em todos os temas.
 2. **`MyClassView.tsx`:** Adicionada a classe `.teacher-theme-scope` no contêiner raiz para garantir alto contraste WCAG AAA também na visualização de notas/correções da turma em modo claro/bege.
 3. **Validação (`runQualityTests.mjs` & Build):** Atualizado teste `22.3` para assegurar `bg-rose-600 border border-rose-500 text-white` em `QuestionCriteriaBadges.tsx` e `teacher-theme-scope` em `MyClassView.tsx`; validado `npm --prefix frontend run test:quality` (**81/81 aprovados**) e `npm --prefix frontend run build`.
+
+---
+
+### Prompt 87
+> `/agente-orquestrador /grill-me /goal verifique os valores que eu alterei para correção da prova no modo leve, pois mesmo assim, se analisar a questão que te mandei verá que descontou 9 pts sendo que o aluno só errou o nome da tabela (e ainda assim somente por um s). me parece que os criterios estão se sobrepondo e não é essa nossa intenção. analise, me de o porque e dai decidiremos como melhorar isso`
+
+**Diagnóstico & Decisões `/grill-me` aplicadas:**
+- **Causa raiz identificada:** No caso da imagem (`tb_parciente` vs `tb_pacientes`, questão de `10 pts`), o desconto de `-9,0 pts` veio de **4 cobranças empilhadas** para o mesmo erro de digitação: `syntax_error` (`-1,0 pt`) + `missing_or_wrong_table` (`-0,5 pt`) + Trava 1 (`syntaxErrorCapPercent = 65%`, `-2,0 pts`) + Trava 2 (`wrongTableZeroRowsCapPercent = 10%` herdado da v1, `-5,5 pts`).
+- **Decisão 1 (`/grill-me`):** Desativar os dois tetos padrão (`syntaxErrorCapPercent = null`, `wrongTableZeroRowsCapPercent = null`) na `version: 2`, migrando automaticamente configurações `v1` para `null` nos tetos legados sem alterar nenhum peso `%` configurado pelo Admin, mantendo trava anti-abuso automática de `15%` apenas para consultas vazias sem tabela alguma (ex.: `SELECT 1;`).
+- **Decisão 2 (`/grill-me`):** Eliminar a sobreposição entre execução SQL e critérios estruturais: quando o erro de runtime for exclusivamente nome de tabela (`Table does not exist`) ou coluna (`Column does not exist`), cobrar apenas o critério correspondente (`Tabela` ou `Coluna`), reservando `syntax_error` apenas para erros sintáticos reais.
+
+**Ações Executadas:**
+1. **`utils/gradingCriteriaConfig.ts` & `services/gradingConfigService.ts`:** Elevado schema padrão para `version: 2` com tetos `null` de fábrica e migração automática limpa de documentos `v1 -> v2` preservando 100% os pesos/modos do Administrador.
+2. **`services/autoGraderService.ts`:** Implementada classificação `isMissingTableRuntimeError`, `isMissingColumnRuntimeError` e `isRealSyntaxError` para roteamento sem dupla penalização em `syntax`, `tables` e `col_count`, além de trava anti-abuso restrita a consultas sem tabela (`actFeat.tables.size === 0`).
+3. **`AdminGradingCriteriaView.tsx` & `GradingCriteriaModal.tsx`:** Atualizadas legendas e cards informativos explicando a ausência de tetos ocultos e o tratamento sem sobreposição.
+4. **Validação (`runQualityTests.mjs`):** Adicionado teste `22.5` validando migração `v1 -> v2`, cenário exato `tb_parciente` (`9,5 / 10,0` apenas com `-0,5 pt` da tabela), `Column does not exist` sem dupla punição, erro real de sintaxe (`FRM`) e trava `SELECT 1;` (`<= 15%`).

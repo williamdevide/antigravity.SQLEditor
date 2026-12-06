@@ -366,23 +366,23 @@ export const GradingCriteriaModal: React.FC<GradingCriteriaModalProps> = ({
 
             <div className="p-3.5 rounded-2xl border border-amber-500/35 bg-amber-950/15 space-y-1">
               <span className="text-xs font-bold text-amber-300 block">
-                ⚠ Teto por Erro de Sintaxe
+                ⚠ Erros de Execução e Sintaxe
               </span>
               <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
                 {profile.syntaxErrorCapPercent !== null
-                  ? `Neste nível, erros que impeçam a execução SQL ficam limitados ao teto máximo de ${formatPenaltyPercent(profile.syntaxErrorCapPercent)} (${formatScorePoints((simWeight * profile.syntaxErrorCapPercent) / 100)} pts).`
-                  : 'Neste nível, não há teto adicional além do desconto configurado na regra de erro de sintaxe.'}
+                  ? `Neste nível, erros reais de sintaxe ficam limitados ao teto máximo de ${formatPenaltyPercent(profile.syntaxErrorCapPercent)} (${formatScorePoints((simWeight * profile.syntaxErrorCapPercent) / 100)} pts). Falhas de nome de tabela/coluna cobram apenas o critério correspondente.`
+                  : 'Sem teto extra: desconta apenas o peso configurado para erro de sintaxe real. Nomes de tabela/coluna inexistentes cobram apenas Tabela ou Coluna (sem dupla penalização).'}
               </p>
             </div>
 
             <div className="p-3.5 rounded-2xl border border-rose-500/35 bg-rose-950/15 space-y-1">
               <span className="text-xs font-bold text-rose-300 block">
-                ✗ Trava de Tabela Errada (0 linhas)
+                ✗ Consultas Sem Tabela (Anti-abuso)
               </span>
               <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
                 {profile.wrongTableZeroRowsCapPercent !== null
                   ? `Consultas com tabela incorreta e 0 linhas coincidentes ficam limitadas ao teto de ${formatPenaltyPercent(profile.wrongTableZeroRowsCapPercent)} (${formatScorePoints((simWeight * profile.wrongTableZeroRowsCapPercent) / 100)} pts).`
-                  : 'Sem trava adicional além dos descontos configurados para tabela e linhas.'}
+                  : 'Erros no nome da tabela descontam apenas o peso configurado para Tabela. Apenas consultas vazias sem tabela alguma (ex.: SELECT 1;) sofrem trava anti-abuso de 15%.'}
               </p>
             </div>
           </div>

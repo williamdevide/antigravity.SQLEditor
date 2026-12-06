@@ -120,15 +120,15 @@ function buildRule(
 }
 
 export const DEFAULT_GRADING_CRITERIA_CONFIG: GradingCriteriaConfigDoc = {
-  version: 1,
+  version: 2,
   profiles: {
     lenient: {
       id: 'lenient',
       label: 'Leve',
       description:
-        'Valoriza o raciocínio SQL desenvolvido pelo aluno, aplica pedágios brandos (ex.: 1% único por colunas a mais) e permite recuperação parcial mesmo com deslizes.',
-      syntaxErrorCapPercent: 65,
-      wrongTableZeroRowsCapPercent: 15,
+        'Valoriza o raciocínio SQL desenvolvido pelo aluno, aplica pedágios brandos (ex.: 1% único por colunas a mais) sem tetos ocultos e sem dupla penalização.',
+      syntaxErrorCapPercent: null,
+      wrongTableZeroRowsCapPercent: null,
       rules: [
         buildRule('wrong_verb', true, 25, 'unique'),
         buildRule('syntax_error', true, 35, 'unique'),
@@ -148,9 +148,9 @@ export const DEFAULT_GRADING_CRITERIA_CONFIG: GradingCriteriaConfigDoc = {
       id: 'normal',
       label: 'Normal',
       description:
-        'Perfil padrão equilibrado entre estrutura SQL e fidelidade de saída, descontando pedágios moderados em cada ocorrência de erro.',
-      syntaxErrorCapPercent: 50,
-      wrongTableZeroRowsCapPercent: 15,
+        'Perfil padrão equilibrado entre estrutura SQL e fidelidade de saída, descontando exclusivamente os pedágios configurados por critério.',
+      syntaxErrorCapPercent: null,
+      wrongTableZeroRowsCapPercent: null,
       rules: [
         buildRule('wrong_verb', true, 35, 'unique'),
         buildRule('syntax_error', true, 45, 'unique'),
@@ -170,9 +170,9 @@ export const DEFAULT_GRADING_CRITERIA_CONFIG: GradingCriteriaConfigDoc = {
       id: 'strict',
       label: 'Rigoroso',
       description:
-        'Exige execução limpa e saída fiel ao gabarito, com pedágios mais severos por ocorrência e teto rígido de 35% em erro de sintaxe.',
-      syntaxErrorCapPercent: 35,
-      wrongTableZeroRowsCapPercent: 15,
+        'Exige execução limpa e saída fiel ao gabarito, aplicando pedágios mais severos por ocorrência conforme os pesos definidos.',
+      syntaxErrorCapPercent: null,
+      wrongTableZeroRowsCapPercent: null,
       rules: [
         buildRule('wrong_verb', true, 50, 'unique'),
         buildRule('syntax_error', true, 55, 'unique'),
@@ -211,6 +211,11 @@ export function normalizeGradingCriteriaConfig(
   const base = cloneGradingCriteriaConfig(DEFAULT_GRADING_CRITERIA_CONFIG);
   if (!raw || typeof raw !== 'object') return base;
 
+  // Configurações gravadas na v1 traziam tetos herdados por padrão (65/50/35 e 15/10).
+  // Na migração v1 -> v2, removemos esses tetos legados uma única vez preservando 100% dos pesos editados.
+  const incomingVersion = typeof raw.version === 'number' ? raw.version : 1;
+  const shouldClearLegacyV1Caps = incomingVersion < 2;
+
   const profileIds: AutoGradeStrictness[] = ['lenient', 'normal', 'strict'];
   for (const pid of profileIds) {
     const defProfile = base.profiles[pid];
@@ -223,7 +228,7 @@ export function normalizeGradingCriteriaConfig(
     if (typeof rawProfile.description === 'string' && rawProfile.description.trim()) {
       defProfile.description = rawProfile.description.trim().slice(0, 400);
     }
-    if (rawProfile.syntaxErrorCapPercent === null) {
+    if (shouldClearLegacyV1Caps || rawProfile.syntaxErrorCapPercent === null) {
       defProfile.syntaxErrorCapPercent = null;
     } else if (rawProfile.syntaxErrorCapPercent !== undefined) {
       defProfile.syntaxErrorCapPercent = clampPercent(
@@ -231,7 +236,7 @@ export function normalizeGradingCriteriaConfig(
         defProfile.syntaxErrorCapPercent ?? 50
       );
     }
-    if (rawProfile.wrongTableZeroRowsCapPercent === null) {
+    if (shouldClearLegacyV1Caps || rawProfile.wrongTableZeroRowsCapPercent === null) {
       defProfile.wrongTableZeroRowsCapPercent = null;
     } else if (rawProfile.wrongTableZeroRowsCapPercent !== undefined) {
       defProfile.wrongTableZeroRowsCapPercent = clampPercent(
@@ -281,7 +286,7 @@ export function normalizeGradingCriteriaConfig(
   }
 
   return {
-    version: typeof raw.version === 'number' ? raw.version : base.version,
+    version: Math.max(base.version, incomingVersion),
     ...(raw.updatedAt ? { updatedAt: String(raw.updatedAt) } : {}),
     ...(raw.updatedByUid ? { updatedByUid: String(raw.updatedByUid) } : {}),
     ...(raw.updatedByName ? { updatedByName: String(raw.updatedByName) } : {}),
